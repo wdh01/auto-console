@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>AutoConsole · Prefect 控制台</title>
+<link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <span class="logo">AC</span>
+    <div>
+      <h1>AutoConsole</h1>
+      <p>Prefect 部署与文件分发控制台</p>
+    </div>
+  </div>
+  <div class="topbar-right">
+    <div class="stat"><span id="statAgents">0</span><em>在线机器</em></div>
+    <div class="stat"><span id="statArtifacts">0</span><em>制品</em></div>
+    <div class="stat"><span id="statTasks">0</span><em>任务</em></div>
+    <div class="link-state" id="linkState"><i></i><span id="linkText">连接中…</span></div>
+    <button class="ghost" id="tokenBtn">访问令牌</button>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="sidebar">
+    <div class="sidebar-head">
+      <h2>Worker 机器</h2>
+      <button class="ghost small" id="refreshAgents">刷新</button>
+    </div>
+    <div class="select-all">
+      <label><input type="checkbox" id="selectAllAgents" /> 全选</label>
+      <span id="selectionCount">已选 0</span>
+    </div>
+    <div id="agentList" class="agent-list"></div>
+    <div class="sidebar-foot">
+      <div id="agentDetail" class="agent-detail muted">选择一台机器查看详情</div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <nav class="tabs" id="tabs">
+      <button class="tab active" data-tab="files">文件分发</button>
+      <button class="tab" data-tab="deploy">部署 / 触发</button>
+      <button class="tab" data-tab="workers">Worker 进程</button>
+      <button class="tab" data-tab="runs">运行记录</button>
+      <button class="tab" data-tab="tasks">任务与日志</button>
+    </nav>
+
+    <section class="panel active" id="tab-files">
+      <div class="grid-2">
+        <div class="card">
+          <h3>1. 上传本地文件夹 / 脚本</h3>
+          <p class="hint">目录结构会完整保留，下发后在 worker 机器上得到一模一样的目录。</p>
+          <div class="row">
+            <label class="filepick">
+              <input type="file" id="folderPicker" webkitdirectory directory multiple hidden />
+              <span>选择文件夹</span>
+            </label>
+            <label class="filepick">
+              <input type="file" id="filePicker" multiple hidden />
+              <span>选择文件</span>
+            </label>
+          </div>
+          <div class="row">
+            <input id="artifactName" placeholder="制品名称（默认取目录名）" />
+            <input id="artifactNote" placeholder="备注（可选）" />
+          </div>
+          <button class="primary" id="uploadBtn">上传为制品</button>
+          <div class="progress hidden" id="uploadProgress"><div class="bar"></div><span></span></div>
+        </div>
+
+        <div class="card">
+          <h3>2. 下发到 worker</h3>
+          <div class="row">
+            <select id="syncArtifact"></select>
+            <input id="syncTarget" placeholder="目标子目录，例如 default" value="" />
+          </div>
+          <div class="row">
+            <label class="inline">同步模式
+              <select id="syncMode">
+                <option value="merge">合并（保留额外文件）</option>
+                <option value="replace">镜像（删除额外文件）</option>
+              </select>
+            </label>
+          </div>
+          <button class="primary" id="syncBtn">下发所选机器</button>
+          <div class="artifact-list" id="artifactList"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>3. 查看 worker 上的文件</h3>
+        <div class="row">
+          <select id="browseAgent"></select>
+          <input id="browsePath" placeholder="相对目录，留空为根目录" />
+          <button class="ghost" id="browseBtn">浏览</button>
+        </div>
+        <div id="breadcrumbs" class="breadcrumbs"></div>
+        <div class="row split">
+          <div class="tree" id="fileTree"></div>
+          <pre class="viewer" id="fileViewer">选择一个文件查看内容</pre>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel" id="tab-deploy">
+      <div class="grid-2">
+        <div class="card">
+          <h3>部署 flow</h3>
+          <div class="row">
+            <div class="field"><label for="deployArtifact">制品</label><select id="deployArtifact"></select></div>
+            <div class="field"><label for="deployProject">项目目录</label><input id="deployProject" placeholder="例如 default" value="" /></div>
+          </div>
+          <div class="row">
+            <div class="field"><label for="deployEntrypoint">入口</label><input id="deployEntrypoint" placeholder="例如 flow.py:etl_flow" /></div>
+            <div class="field"><label for="deployFlowName">flow 名</label><input id="deployFlowName" placeholder="留空自动取入口函数名" /></div>
+          </div>
+          <div class="row">
+            <div class="field"><label for="deployName">deployment 名</label><input id="deployName" placeholder="默认 default" value="default" /></div>
+            <div class="field"><label for="deployPool">work pool</label><select id="deployPool"><option value="autoconsole">autoconsole</option></select></div>
+          </div>
+          <div class="row">
+            <div class="field"><label for="deployTags">标签</label><input id="deployTags" placeholder="多个用逗号分隔" /></div>
+            <div class="field"><label for="deploySchedules">定时</label><input id="deploySchedules" placeholder="cron，多个用逗号分隔，如 0 * * * *" /></div>
+          </div>
+          <div class="row">
+            <div class="field"><label for="deployParams">参数</label><input id="deployParams" placeholder='JSON，如 {"date":"2024-01-01"}' /></div>
+            <div class="field"><label for="deployPaused">调度状态</label>
+              <select id="deployPaused"><option value="false">运行中</option><option value="true">暂停</option></select>
+            </div>
+          </div>
+          <label class="check"><input type="checkbox" id="deployStartWorker" checked /> 先创建 work pool 并启动 worker</label>
+          <label class="check"><input type="checkbox" id="deployInstallDeps" checked /> 同步后安装依赖（项目 .venv + requirements.txt）</label>
+          <button class="primary" id="deployBtn">部署到所选机器</button>
+          <p class="hint">部署使用 process worker，运行目录为该机器上的项目目录。检测到 .venv 时 flow 会用 venv 里的解释器运行。</p>
+        </div>
+
+        <div class="card">
+          <h3>已部署的 deployment</h3>
+          <div class="row">
+            <select id="deployListAgent"></select>
+            <button class="ghost" id="refreshDeployments">查询</button>
+          </div>
+          <div class="table-wrap">
+            <table id="deploymentTable">
+              <thead><tr><th>名称</th><th>work pool</th><th>入口</th><th>状态</th><th>操作</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel" id="tab-workers">
+      <div class="grid-2">
+        <div class="card">
+          <h3>启动 / 停止 worker</h3>
+          <div class="row">
+            <select id="workerPool"><option value="autoconsole">autoconsole</option></select>
+            <select id="workerType">
+              <option value="process">process</option>
+              <option value="docker">docker</option>
+              <option value="kubernetes">kubernetes</option>
+            </select>
+            <input id="workerLimit" type="number" min="0" placeholder="并发上限 0=不限" />
+          </div>
+          <div class="row">
+            <button class="primary" id="startWorkerBtn">启动 worker</button>
+            <button class="danger" id="stopWorkerBtn">停止 worker</button>
+          </div>
+          <p class="hint">worker 由 agent 进程直接托管，agent 重启后会自动恢复拉取任务。</p>
+        </div>
+        <div class="card">
+          <h3>Worker 状态</h3>
+          <div class="row">
+            <select id="workerAgent"></select>
+            <button class="ghost" id="refreshWorkers">刷新</button>
+          </div>
+          <div id="workerStatus" class="status-list"></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel" id="tab-runs">
+      <div class="card">
+        <h3>Flow run 记录</h3>
+        <div class="row">
+          <select id="runsAgent"></select>
+          <input id="runsLimit" type="number" min="1" max="200" value="30" />
+          <button class="ghost" id="refreshRuns">刷新</button>
+        </div>
+        <div class="table-wrap">
+          <table id="runsTable">
+            <thead><tr><th>Flow</th><th>名称</th><th>状态</th><th>开始</th><th>结束</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel" id="tab-tasks">
+      <div class="grid-2 wide-left">
+        <div class="card">
+          <h3>任务历史</h3>
+          <div class="table-wrap tall">
+            <table id="taskTable">
+              <thead><tr><th>时间</th><th>机器</th><th>类型</th><th>状态</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="card">
+          <h3 id="logTitle">日志</h3>
+          <div class="log-controls">
+            <select id="logStreamFilter">
+              <option value="">全部</option>
+              <option value="info">info</option>
+              <option value="warn">warn</option>
+              <option value="error">error</option>
+            </select>
+            <button class="danger small" id="cancelTaskBtn">取消任务</button>
+          </div>
+          <pre class="log" id="logView">选择一个任务查看日志</pre>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div class="modal hidden" id="tokenModal">
+  <div class="modal-box">
+    <h3>访问令牌</h3>
+    <p class="hint">控制端与所有 worker 使用同一个令牌。首次启动服务时会生成并打印。</p>
+    <input id="tokenInput" placeholder="粘贴令牌" />
+    <div class="row right">
+      <button class="ghost" id="tokenCancel">取消</button>
+      <button class="primary" id="tokenSave">保存并连接</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast hidden" id="toast"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>

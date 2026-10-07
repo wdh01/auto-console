@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "autoconsole"
+version = "0.1.0"
+description = "GUI control plane that simplifies Prefect: deploy flows, run workers and push code folders to worker machines."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "fastapi>=0.110",
+    "uvicorn>=0.27",
+    "httpx>=0.27",
+    "websockets>=12",
+    "python-multipart>=0.0.9",
+]
+
+[project.scripts]
+autoconsole = "autoconsole.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["autoconsole*"]
+
+[tool.setuptools.package-data]
+"autoconsole.server" = ["web/*"]

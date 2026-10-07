@@ -1,0 +1,21 @@
+# bundled Python + Prefect runtime (160 MB of binaries, rebuilt with tools/build_runtime.py)
+runtime/
+
+# control server state: generated token + uploaded artifacts
+data/
+
+# token fallback
+token.txt
+
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+
+# local scratch
+*.log
+.DS_Store
+Thumbs.db
