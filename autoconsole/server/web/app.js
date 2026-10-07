@@ -295,7 +295,7 @@
     const options = state.artifacts
       .map((artifact) => `<option value="${esc(artifact.id)}">${esc(artifact.name)} · ${artifact.file_count} 文件 · ${fmtBytes(artifact.total_size)}</option>`)
       .join("");
-    ["syncArtifact", "deployArtifact"].forEach((id) => {
+    ["syncArtifact"].forEach((id) => {
       const select = $(id);
       const previous = select.value;
       select.innerHTML = options || '<option value="">（暂无制品）</option>';
@@ -537,11 +537,6 @@
   }
 
   async function doDeploy() {
-    const artifactId = $("deployArtifact").value;
-    if (!artifactId) {
-      toast("请先上传一个制品", "error");
-      return;
-    }
     const project = $("deployProject").value.trim() || "";
     const pool = $("deployPool").value.trim() || "autoconsole";
     const entrypoint = $("deployEntrypoint").value.trim();
@@ -575,11 +570,6 @@
       steps.push({ kind: "ensure_work_pool", title: "创建 work pool", params: { pool, pool_type: "process" } });
       steps.push({ kind: "start_worker", title: "启动 worker", params: { pool, worker_type: "process" } });
     }
-    steps.push({
-      kind: "sync_files",
-      title: "同步文件",
-      params: { artifact_id: artifactId, target_dir: project, overwrite: "merge", delete_extra: false },
-    });
     if ($("deployInstallDeps").checked) {
       steps.push({ kind: "install_deps", title: "安装依赖", params: { project } });
     }
@@ -846,7 +836,6 @@
       const remove = event.target.dataset.del;
       if (fill) {
         $("syncArtifact").value = fill;
-        $("deployArtifact").value = fill;
       }
       if (remove) {
         if (!confirm("删除该制品？")) return;

@@ -111,7 +111,6 @@
         <div class="card">
           <h3>部署 flow</h3>
           <div class="row">
-            <div class="field"><label for="deployArtifact">制品</label><select id="deployArtifact"></select></div>
             <div class="field"><label for="deployProject">项目目录</label><input id="deployProject" placeholder="例如 default" value="" /></div>
           </div>
           <div class="row">
@@ -133,7 +132,7 @@
             </div>
           </div>
           <label class="check"><input type="checkbox" id="deployStartWorker" checked /> 先创建 work pool 并启动 worker</label>
-          <label class="check"><input type="checkbox" id="deployInstallDeps" checked /> 同步后安装依赖（项目 .venv + requirements.txt）</label>
+          <label class="check"><input type="checkbox" id="deployInstallDeps" checked /> 安装依赖（项目 .venv + requirements.txt）</label>
           <button class="primary" id="deployBtn">部署到所选机器</button>
           <p class="hint">部署使用 process worker，运行目录为该机器上的项目目录。检测到 .venv 时 flow 会用 venv 里的解释器运行。</p>
         </div>
