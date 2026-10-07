@@ -263,7 +263,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {source_prefix} does not look like a CPython install", file=sys.stderr)
         return 2
 
-    extras = {"prefect": [e.strip() for e in args.prefect_extras.split(",") if e.strip()]}
+    extras = {
+        "prefect": [e.strip() for e in args.prefect_extras.split(",") if e.strip()],
+        "sqlalchemy": ["asyncio"],
+    }
 
     print(f"source interpreter : {source_prefix / 'python.exe'}")
     print(f"source version     : {sys.version.split()[0]} {sysconfig.get_platform()}")
