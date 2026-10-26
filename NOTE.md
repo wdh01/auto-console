@@ -3,9 +3,11 @@
 [x] 输入框增加标签提示。
 [x] woker pool应为下拉框，并且每次下拉会从prefect获取可用的worker pool。
 [x] 支持第三方库调用。比如playwright。
-[ ] 增加bat或者ps1，一键启动runtime里的prefect服务.
-[ ] 部署去掉文件分发功能，暂时不需要
+[x] 增加bat或者ps1，一键启动runtime里的prefect服务.
 [ ] 失败截图。
 [ ] 失败、完成回调，可填飞书webhook。
 [ ] 启动远程监控，不可操作，防止误触。
 [ ] 改为postgresql
+1、D:\Code\AutoConsole\runtime\python\python.exe -m pip install "prefect[postgresql]"
+2、用pgadmin创建数据库prefect
+3、D:\Code\AutoConsole\runtime\python\python.exe -m prefect config set PREFECT_SERVER_DATABASE_CONNECTION_URL="postgresql+asyncpg://postgres:654321@localhost:5432/prefect"

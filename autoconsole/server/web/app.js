@@ -13,6 +13,8 @@
     ws: null,
     waiters: [],
     browseStack: {},
+    lastPicker: null,
+    uploading: false,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -84,6 +86,14 @@
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     });
+  }
+
+  function applyTheme(theme) {
+    const value = theme === "dark" ? "dark" : "light";
+    document.documentElement.dataset.theme = value;
+    localStorage.setItem("autoconsole.theme", value);
+    const button = $("themeBtn");
+    if (button) button.title = value === "dark" ? "切换到亮模式" : "切换到暗模式";
   }
 
   function setLink(stateName, text) {
@@ -392,11 +402,41 @@
     }
   }
 
-  async function uploadArtifact(inputId) {
+  function pickLabel(inputId) {
     const input = $(inputId);
     const files = Array.from(input.files || []);
+    if (!files.length) return "";
+    const first = files[0].webkitRelativePath || files[0].name;
+    if (inputId === "folderPicker") return first.split("/")[0] + "/";
+    return files.length > 1 ? `${first} 等 ${files.length} 个文件` : first;
+  }
+
+  function rememberPick(inputId) {
+    const label = pickLabel(inputId);
+    const info = $("pickedInfo");
+    if (label) {
+      state.lastPicker = inputId;
+      info.textContent = `已选择：${label}`;
+      info.classList.add("has-file");
+    } else {
+      info.textContent = "尚未选择文件或文件夹";
+      info.classList.remove("has-file");
+    }
+  }
+
+  async function uploadArtifact(inputId) {
+    let input = $(inputId || state.lastPicker);
+    let files = Array.from((input && input.files) || []);
     if (!files.length) {
+      input = $(inputId === "folderPicker" ? "filePicker" : "folderPicker");
+      files = Array.from((input && input.files) || []);
+    }
+    if (!input || !files.length) {
       toast("请先选择文件或文件夹", "error");
+      return;
+    }
+    if (state.uploading) {
+      toast("正在上传，请稍候", "error");
       return;
     }
     const form = new FormData();
@@ -415,6 +455,8 @@
     progress.classList.remove("hidden");
     bar.style.right = "100%";
     label.textContent = "0%";
+    state.uploading = true;
+    $("uploadBtn").disabled = true;
 
     const xhr = new XMLHttpRequest();
     xhr.open("POST", "/api/artifacts/upload");
@@ -426,6 +468,8 @@
       label.textContent = percent + "%";
     };
     xhr.onload = () => {
+      state.uploading = false;
+      $("uploadBtn").disabled = false;
       progress.classList.add("hidden");
       let payload = null;
       try {
@@ -434,13 +478,15 @@
         payload = null;
       }
       if (xhr.status >= 200 && xhr.status < 300) {
-        toast(`制品「${payload.artifact.name}」已上传：${payload.artifact.file_count} 个文件`, "ok");
-        input.value = "";
+        const action = payload.replaced ? "已覆盖" : "已上传";
+        toast(`制品「${payload.artifact.name}」${action}：${payload.artifact.file_count} 个文件`, "ok");
       } else {
         toast((payload && payload.detail) || "上传失败", "error");
       }
     };
     xhr.onerror = () => {
+      state.uploading = false;
+      $("uploadBtn").disabled = false;
       progress.classList.add("hidden");
       toast("上传失败：网络错误", "error");
     };
@@ -823,13 +869,12 @@
 
     $("uploadBtn").onclick = () => {
       const folderInput = $("folderPicker");
-      const fileInput = $("filePicker");
-      if (folderInput.files && folderInput.files.length) uploadArtifact("folderPicker");
-      else if (fileInput.files && fileInput.files.length) uploadArtifact("filePicker");
-      else toast("请先选择文件夹或文件", "error");
+      const inputId = state.lastPicker
+        || (folderInput.files && folderInput.files.length ? "folderPicker" : "filePicker");
+      uploadArtifact(inputId);
     };
-    $("folderPicker").onchange = () => uploadArtifact("folderPicker");
-    $("filePicker").onchange = () => uploadArtifact("filePicker");
+    $("folderPicker").onchange = () => rememberPick("folderPicker");
+    $("filePicker").onchange = () => rememberPick("filePicker");
 
     $("artifactList").onclick = async (event) => {
       const fill = event.target.dataset.fill;
@@ -896,6 +941,11 @@
     };
     $("refreshWorkers").onclick = refreshWorkers;
     $("refreshRuns").onclick = refreshRuns;
+
+    $("themeBtn").onclick = () => {
+      applyTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
+    };
+    applyTheme(document.documentElement.dataset.theme);
 
     $("taskTable").onclick = (event) => {
       const row = event.target.closest("tr[data-task]");

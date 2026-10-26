@@ -139,8 +139,7 @@ def create_app(config: ServerConfig) -> FastAPI:
     ) -> dict[str, Any]:
         if not files:
             raise HTTPException(status_code=400, detail="no files provided")
-        artifact_id = uuid.uuid4().hex[:12]
-        staging = config.data_dir / "staging" / artifact_id
+        staging = config.data_dir / "staging" / uuid.uuid4().hex[:12]
         staging.mkdir(parents=True, exist_ok=True)
         total = 0
         items: list[tuple[str, Path]] = []
@@ -166,9 +165,14 @@ def create_app(config: ServerConfig) -> FastAPI:
                 items.append((rel, target))
             if not items:
                 raise HTTPException(status_code=400, detail="no valid files provided")
+            display = name.strip() or Path(items[0][0]).name
+            existing = next(
+                (a for a in registry.artifacts.values() if a.get("name") == display),
+                None,
+            )
+            artifact_id = existing["id"] if existing else uuid.uuid4().hex[:12]
             zip_path = registry.artifact_path(artifact_id)
             entries = build_zip(zip_path, items, DEFAULT_EXCLUDES)
-            display = name.strip() or Path(items[0][0]).name
             meta = {
                 "id": artifact_id,
                 "name": display,
@@ -182,7 +186,7 @@ def create_app(config: ServerConfig) -> FastAPI:
         finally:
             shutil.rmtree(staging, ignore_errors=True)
         await registry.notify_artifacts()
-        return {"artifact": meta}
+        return {"artifact": meta, "replaced": existing is not None}
 
     @app.post("/api/artifacts/snapshot", dependencies=[Depends(auth_dependency)])
     async def snapshot_dir(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:

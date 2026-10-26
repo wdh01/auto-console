@@ -5,6 +5,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>AutoConsole · Prefect 控制台</title>
 <link rel="stylesheet" href="/static/style.css" />
+<script>
+  (function () {
+    var saved = localStorage.getItem("autoconsole.theme");
+    document.documentElement.dataset.theme = saved === "dark" ? "dark" : "light";
+  })();
+</script>
 </head>
 <body>
 <header class="topbar">
@@ -20,6 +26,15 @@
     <div class="stat"><span id="statArtifacts">0</span><em>制品</em></div>
     <div class="stat"><span id="statTasks">0</span><em>任务</em></div>
     <div class="link-state" id="linkState"><i></i><span id="linkText">连接中…</span></div>
+    <button class="ghost icon-btn" id="themeBtn" title="切换亮暗主题" aria-label="切换亮暗主题">
+      <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+        <circle cx="12" cy="12" r="4"></circle>
+        <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"></path>
+      </svg>
+      <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+      </svg>
+    </button>
     <button class="ghost" id="tokenBtn">访问令牌</button>
   </div>
 </header>
@@ -53,7 +68,7 @@
       <div class="grid-2">
         <div class="card">
           <h3>1. 上传本地文件夹 / 脚本</h3>
-          <p class="hint">目录结构会完整保留，下发后在 worker 机器上得到一模一样的目录。</p>
+          <p class="hint">目录结构会完整保留，下发后在 worker 机器上得到一模一样的目录。选择后会保留最近一次选择，同名制品再次上传将直接覆盖。</p>
           <div class="row">
             <label class="filepick">
               <input type="file" id="folderPicker" webkitdirectory directory multiple hidden />
@@ -64,6 +79,7 @@
               <span>选择文件</span>
             </label>
           </div>
+          <div class="picked" id="pickedInfo">尚未选择文件或文件夹</div>
           <div class="row">
             <input id="artifactName" placeholder="制品名称（默认取目录名）" />
             <input id="artifactNote" placeholder="备注（可选）" />
