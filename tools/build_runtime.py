@@ -320,6 +320,14 @@ def main(argv: list[str] | None = None) -> int:
 
     print(f"done: {stats['files']} files, {human(stats['bytes'])}")
     print(f"manifest: {MANIFEST}")
+
+    # Apply AutoConsole's small Prefect patches so a fresh runtime keeps the
+    # automation "Run a deployment -> Parameters" field and the UUID/datetime
+    # template rendering fix.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from patch_prefect_runtime import patch_all
+
+    patch_all()
     return 0
 
 
