@@ -15,6 +15,11 @@
     browseStack: {},
     lastPicker: null,
     uploading: false,
+    screen: {
+      tiles: new Map(),
+      requested: new Map(),
+      modal: null,
+    },
   };
 
   const $ = (id) => document.getElementById(id);
@@ -117,6 +122,7 @@
     }
     const scheme = location.protocol === "https:" ? "wss://" : "ws://";
     const socket = new WebSocket(`${scheme}${location.host}/ws/gui?token=${encodeURIComponent(state.token)}`);
+    socket.binaryType = "arraybuffer";
     state.ws = socket;
     setLink("", "连接中…");
     socket.onopen = () => {
@@ -125,10 +131,15 @@
     };
     socket.onclose = () => {
       setLink("bad", "连接断开");
+      clearScreenTiles();
       setTimeout(connect, 3000);
     };
     socket.onerror = () => setLink("bad", "连接异常");
     socket.onmessage = (event) => {
+      if (typeof event.data !== "string") {
+        handleScreenFrame(event.data);
+        return;
+      }
       let message;
       try {
         message = JSON.parse(event.data);
@@ -159,6 +170,12 @@
       renderTasks();
       renderStats();
       settleWaiters(message.task);
+    } else if (message.type === "screen_info") {
+      onScreenInfo(message);
+    } else if (message.type === "screen_state") {
+      onScreenState(message);
+    } else if (message.type === "screen_watch_ok") {
+      onScreenWatchOk(message);
     }
   }
 
@@ -253,6 +270,7 @@
               <span class="tag">${esc(agentState.prefect || info.prefect_version || "prefect ?")}</span>
               <span class="tag">${projects.length} 个项目</span>
               ${workers.length ? `<span class="tag green">${workers.length} worker</span>` : ""}
+              ${agent.screen_streaming ? '<span class="tag green">监看中</span>' : ""}
             </div>
           </div>`;
         })
@@ -282,7 +300,7 @@
         <dt>心跳</dt><dd>${esc(fmtTime(agent.last_seen))}</dd>
         <dt>工作目录</dt><dd>${esc(agentState.work_dir || info.work_dir || "-")}</dd>
         <dt>项目</dt><dd>${esc((agentState.projects || []).join(", ") || "-")}</dd>
-        <dt>Prefect</dt><dd>${esc(agentState.api_url || "-")} / ${esc(agentState.prefect || "-")}</dd>
+        <dt>PFServer</dt><dd>${esc(agentState.api_url || "-")} / ${esc(agentState.prefect || "-")}</dd>
         <dt>Worker</dt><dd>${esc((agentState.workers || []).map((w) => w.pool + ":" + w.type + (w.running ? "" : "(停止)")).join(", ") || "-")}</dd>
       </dl>`;
   }
@@ -299,6 +317,355 @@
       if (previous && online.some((agent) => agent.id === previous)) select.value = previous;
       else if (online.length === 1) select.value = online[0].id;
     });
+    syncScreenAgentPick();
+  }
+
+  function syncScreenAgentPick() {
+    const select = $("screenAgentPick");
+    if (!select) return;
+    const previous = select.value;
+    const online = state.agents.filter((agent) => agent.online);
+    select.innerHTML =
+      '<option value="">跟随左侧勾选</option>' +
+      online
+        .map((agent) => `<option value="${esc(agent.id)}">${esc(agent.name)}</option>`)
+        .join("");
+    if (previous && online.some((agent) => agent.id === previous)) select.value = previous;
+  }
+
+  function screenConfig() {
+    return {
+      fps: parseFloat($("screenFps").value) || 2,
+      max_width: parseInt($("screenWidth").value, 10) || 1280,
+      quality: parseInt($("screenQuality").value, 10) || 55,
+    };
+  }
+
+  function screenTargets() {
+    const single = $("screenAgentPick").value;
+    const online = new Set(state.agents.filter((agent) => agent.online).map((agent) => agent.id));
+    if (single) return online.has(single) ? [single] : [];
+    let ids = Array.from(state.selectedAgents).filter((id) => online.has(id));
+    if (!ids.length && state.selectedAgentId && online.has(state.selectedAgentId)) ids = [state.selectedAgentId];
+    return ids;
+  }
+
+  function ensureScreenTile(agentId) {
+    let tile = state.screen.tiles.get(agentId);
+    if (tile) return tile;
+    const agent = state.agents.find((item) => item.id === agentId) || { name: agentId };
+    const node = document.createElement("div");
+    node.className = "screen-tile";
+    node.dataset.agent = agentId;
+    node.innerHTML = `
+      <div class="screen-head">
+        <span class="name"><i class="dot"></i>${esc(agent.name)}</span>
+        <select class="screen-monitor" data-agent="${esc(agentId)}"><option value="0">全部屏幕</option></select>
+        <span class="screen-stat">连接中…</span>
+        <button class="ghost small screen-expand" data-expand="${esc(agentId)}" title="放大查看">放大</button>
+      </div>
+      <div class="screen-view">
+        <canvas></canvas>
+        <div class="screen-overlay">等待画面…</div>
+      </div>`;
+    $("screenGrid").appendChild(node);
+    const canvas = node.querySelector("canvas");
+    tile = {
+      node,
+      view: node.querySelector(".screen-view"),
+      agentId,
+      canvas,
+      ctx: canvas.getContext("2d"),
+      stat: node.querySelector(".screen-stat"),
+      overlay: node.querySelector(".screen-overlay"),
+      monitorSelect: node.querySelector(".screen-monitor"),
+      monitors: [],
+      frames: 0,
+      since: performance.now(),
+      decoding: false,
+      lastFrameAt: null,
+      zoom: null,
+    };
+    state.screen.tiles.set(agentId, tile);
+    return tile;
+  }
+
+  function clearScreenTiles() {
+    if (state.screen.modal) closeScreenModal();
+    state.screen.tiles.forEach((tile) => tile.node.remove());
+    state.screen.tiles.clear();
+    const empty = $("screenEmpty");
+    if (empty) empty.classList.remove("hidden");
+    const hint = $("screenHint");
+    if (hint) hint.textContent = "勾选左侧机器后点开始。画面只读，不会向客户机发送任何键鼠操作。";
+  }
+
+  function stopScreen() {
+    if (state.ws && state.ws.readyState === 1) {
+      state.screen.tiles.forEach((_tile, agentId) => {
+        state.ws.send(JSON.stringify({ type: "screen_unwatch", agent_id: agentId }));
+      });
+    }
+    state.screen.requested.clear();
+    clearScreenTiles();
+  }
+
+  function watchAgent(agentId, monitor) {
+    if (!state.ws || state.ws.readyState !== 1) return;
+    const cfg = screenConfig();
+    state.screen.requested.set(agentId, String(monitor || "0"));
+    state.ws.send(
+      JSON.stringify({
+        type: "screen_watch",
+        agent_id: agentId,
+        source: "desktop",
+        monitor: parseInt(monitor, 10) || 0,
+        fps: cfg.fps,
+        max_width: cfg.max_width,
+        quality: cfg.quality,
+      })
+    );
+  }
+
+  function startScreen() {
+    const ids = screenTargets();
+    if (!ids.length) {
+      toast("请先在左侧勾选在线机器", "error");
+      return;
+    }
+    if (!state.ws || state.ws.readyState !== 1) {
+      toast("控制台尚未连接", "error");
+      return;
+    }
+    const previousMonitors = new Map(state.screen.requested);
+    stopScreen();
+    $("screenEmpty").classList.add("hidden");
+    ids.forEach((agentId) => {
+      const tile = ensureScreenTile(agentId);
+      const monitor = previousMonitors.get(agentId) || "0";
+      tile.monitorSelect.value = monitor;
+      watchAgent(agentId, monitor);
+    });
+    $("screenHint").textContent = `正在监看 ${ids.length} 台机器 · ${screenConfig().fps} fps`;
+  }
+
+  function onScreenInfo(message) {
+    const tile = state.screen.tiles.get(message.agent_id);
+    if (!tile) return;
+    const monitors = message.monitors || [];
+    const signature = monitors.map((item) => item.index).join(",");
+    if (tile.monitors.map((item) => item.index).join(",") !== signature) {
+      tile.monitors = monitors;
+      tile.monitorSelect.innerHTML = monitors
+        .map(
+          (item) =>
+            `<option value="${item.index}">${esc(item.label)}${item.width ? ` · ${item.width}×${item.height}` : ""}</option>`
+        )
+        .join("");
+    }
+    const wanted = state.screen.requested.get(message.agent_id) || "0";
+    if (
+      tile.monitorSelect.value !== wanted &&
+      Array.from(tile.monitorSelect.options).some((option) => option.value === wanted)
+    ) {
+      tile.monitorSelect.value = wanted;
+    }
+    tile.overlay.classList.remove("hidden");
+    tile.overlay.textContent = "连接中…";
+  }
+
+  function onScreenWatchOk(message) {
+    const tile = state.screen.tiles.get(message.agent_id);
+    if (!tile) return;
+    tile.stat.textContent = "已连接";
+    tile.overlay.classList.remove("hidden");
+    tile.overlay.textContent = "等待画面…";
+  }
+
+  function onScreenState(message) {
+    const tile = state.screen.tiles.get(message.agent_id);
+    if (!tile) return;
+    const name = message.state;
+    if (name === "streaming") {
+      tile.stat.textContent = message.recovered ? "已恢复" : "抓屏中…";
+      return;
+    }
+    if (name === "paused") {
+      const retry = Number(message.retry_in) || 1.5;
+      const attempt = Number(message.attempt) || 0;
+      const last = tile.lastFrameAt ? `\n上次画面 ${clockText(tile.lastFrameAt)}` : "";
+      const tries = attempt ? `已重试 ${attempt} 次 · ` : "";
+      tile.overlay.classList.remove("hidden");
+      tile.overlay.textContent = `${message.message || "显示表面不可用"}\n${tries}每 ${retry} 秒自动重试${last}`;
+      tile.stat.textContent = "等待恢复";
+      return;
+    }
+    const text =
+      name === "offline"
+        ? "机器离线"
+        : name === "error"
+        ? message.message || "抓屏失败"
+        : name === "stopped"
+        ? "已停止"
+        : name || "已停止";
+    tile.overlay.classList.remove("hidden");
+    tile.overlay.textContent = text;
+    tile.stat.textContent = name === "error" ? "错误" : text;
+  }
+
+  function clockText(value) {
+    if (!value) return "-";
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return "-";
+    return date.toLocaleTimeString(undefined, { hour12: false });
+  }
+
+  function handleScreenFrame(buffer) {
+    if (!(buffer instanceof ArrayBuffer) || buffer.byteLength < 15) return;
+    const view = new DataView(buffer);
+    if (view.getUint8(0) !== 1) return;
+    const idLength = view.getUint8(1);
+    const offset = 2 + idLength;
+    if (buffer.byteLength < offset + 12) return;
+    const agentId = new TextDecoder().decode(new Uint8Array(buffer, 2, idLength));
+    const tile = state.screen.tiles.get(agentId);
+    if (!tile || tile.decoding) return;
+    const seq = view.getUint32(offset);
+    const width = view.getUint32(offset + 4);
+    const height = view.getUint32(offset + 8);
+    tile.decoding = true;
+    const jpeg = buffer.slice(offset + 12);
+    createImageBitmap(new Blob([jpeg], { type: "image/jpeg" }))
+      .then((bitmap) => {
+        const modal = state.screen.modal && state.screen.modal.agentId === tile.agentId;
+        const previousWidth =
+          modal && tile.zoom != null ? tile.canvas.getBoundingClientRect().width : 0;
+        const sizeChanged =
+          tile.canvas.width !== bitmap.width || tile.canvas.height !== bitmap.height;
+        if (sizeChanged) {
+          tile.canvas.width = bitmap.width;
+          tile.canvas.height = bitmap.height;
+        }
+        tile.ctx.drawImage(bitmap, 0, 0);
+        bitmap.close();
+        tile.overlay.classList.add("hidden");
+        tile.lastFrameAt = Date.now();
+        tile.frames += 1;
+        if (modal) {
+          if (tile.zoom != null && previousWidth > 0 && sizeChanged) {
+            // Keep the on-screen size stable when the source resolution changes.
+            tile.zoom = previousWidth / Math.max(1, tile.canvas.width);
+          }
+          applyModalZoom(tile);
+        }
+        const now = performance.now();
+        if (now - tile.since >= 1000) {
+          const fps = (tile.frames * 1000) / (now - tile.since);
+          tile.stat.textContent = `${fps.toFixed(1)} fps · ${width}×${height} · #${seq}`;
+          tile.frames = 0;
+          tile.since = now;
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        tile.decoding = false;
+      });
+  }
+
+  function openScreenModal(agentId) {
+    const tile = state.screen.tiles.get(agentId);
+    if (!tile) return;
+    if (state.screen.modal) closeScreenModal();
+    $("screenModalTitle").textContent = tile.node.querySelector(".name").textContent.trim();
+    $("screenStage").appendChild(tile.view);
+    tile.view.classList.add("modal-open");
+    tile.zoom = null;
+    $("screenModal").classList.remove("hidden");
+    document.body.classList.add("screen-modal-open");
+    state.screen.modal = { agentId, tile };
+    fitModalView(tile);
+    setZoomLabel(tile);
+  }
+
+  function closeScreenModal() {
+    const current = state.screen.modal;
+    if (!current) return;
+    const tile = current.tile;
+    tile.view.classList.remove("modal-open", "zoomed");
+    tile.view.style.width = "";
+    tile.view.style.height = "";
+    tile.canvas.style.width = "";
+    tile.canvas.style.height = "";
+    tile.canvas.classList.remove("fit");
+    tile.zoom = null;
+    tile.node.appendChild(tile.view);
+    $("screenModal").classList.add("hidden");
+    document.body.classList.remove("screen-modal-open");
+    state.screen.modal = null;
+    if (document.fullscreenElement && document.exitFullscreen) {
+      document.exitFullscreen().catch(() => {});
+    }
+  }
+
+  function fitModalView(tile) {
+    const stage = $("screenStage");
+    const width = Math.max(120, stage.clientWidth - 24);
+    const height = Math.max(90, stage.clientHeight - 24);
+    tile.view.style.width = `${width}px`;
+    tile.view.style.height = `${height}px`;
+    tile.view.classList.remove("zoomed");
+    tile.canvas.style.width = "";
+    tile.canvas.style.height = "";
+    tile.canvas.classList.add("fit");
+    tile.zoom = null;
+  }
+
+  function setModalZoom(tile, ratio) {
+    if (!tile.lastFrameAt) {
+      fitModalView(tile);
+      setZoomLabel(tile);
+      return;
+    }
+    const clamped = Math.max(0.1, Math.min(5, ratio));
+    const width = Math.max(40, Math.round(tile.canvas.width * clamped));
+    const height = Math.max(30, Math.round(tile.canvas.height * clamped));
+    tile.zoom = clamped;
+    tile.view.classList.add("zoomed");
+    tile.canvas.classList.remove("fit");
+    tile.canvas.style.width = `${width}px`;
+    tile.canvas.style.height = `${height}px`;
+    tile.view.style.width = `${width}px`;
+    tile.view.style.height = `${height}px`;
+  }
+
+  function applyModalZoom(tile) {
+    if (!state.screen.modal || state.screen.modal.agentId !== tile.agentId) return;
+    if (tile.zoom == null) fitModalView(tile);
+    else setModalZoom(tile, tile.zoom);
+    setZoomLabel(tile);
+  }
+
+  function fitRatio(tile) {
+    const stage = $("screenStage");
+    const width = Math.max(1, stage.clientWidth - 24);
+    const height = Math.max(1, stage.clientHeight - 24);
+    return Math.min(
+      width / Math.max(1, tile.canvas.width),
+      height / Math.max(1, tile.canvas.height)
+    );
+  }
+
+  function zoomBy(tile, factor) {
+    if (!tile.lastFrameAt) return;
+    const current = tile.zoom == null ? fitRatio(tile) : tile.zoom;
+    setModalZoom(tile, current * factor);
+    setZoomLabel(tile);
+  }
+
+  function setZoomLabel(tile) {
+    const label = $("screenZoomLabel");
+    if (!label) return;
+    label.textContent = tile.zoom == null ? "适应" : `${Math.round(tile.zoom * 100)}%`;
   }
 
   function renderArtifacts() {
@@ -826,6 +1193,10 @@
   function bind() {
     Array.from(document.querySelectorAll(".tab")).forEach((tab) => {
       tab.onclick = () => {
+        const previous = document.querySelector(".tab.active");
+        if (previous && previous.dataset.tab === "screen" && tab.dataset.tab !== "screen") {
+          stopScreen();
+        }
         Array.from(document.querySelectorAll(".tab")).forEach((item) => item.classList.remove("active"));
         Array.from(document.querySelectorAll(".panel")).forEach((panel) => panel.classList.remove("active"));
         tab.classList.add("active");
@@ -895,6 +1266,139 @@
     $("syncBtn").onclick = doSync;
     $("deployBtn").onclick = doDeploy;
     $("browseBtn").onclick = browse;
+
+    $("screenStartBtn").onclick = startScreen;
+    $("screenStopBtn").onclick = stopScreen;
+    $("screenAgentPick").onchange = () => {
+      if (state.screen.tiles.size) startScreen();
+    };
+    $("screenGrid").onchange = (event) => {
+      const select = event.target.closest(".screen-monitor");
+      if (!select) return;
+      const agentId = select.dataset.agent;
+      if (!agentId) return;
+      if (state.ws && state.ws.readyState === 1) {
+        state.ws.send(JSON.stringify({ type: "screen_unwatch", agent_id: agentId }));
+      }
+      watchAgent(agentId, select.value);
+    };
+    $("screenGrid").onclick = (event) => {
+      const expand = event.target.closest("[data-expand]");
+      if (expand) openScreenModal(expand.dataset.expand);
+    };
+    $("screenGrid").ondblclick = (event) => {
+      if (!event.target.closest(".screen-view")) return;
+      const node = event.target.closest(".screen-tile");
+      if (node) openScreenModal(node.dataset.agent);
+    };
+    $("screenModalClose").onclick = closeScreenModal;
+    $("screenZoomFit").onclick = () => {
+      const current = state.screen.modal;
+      if (!current) return;
+      fitModalView(current.tile);
+      setZoomLabel(current.tile);
+    };
+    $("screenZoomActual").onclick = () => {
+      const current = state.screen.modal;
+      if (!current) return;
+      setModalZoom(current.tile, 1);
+      setZoomLabel(current.tile);
+    };
+    $("screenZoomIn").onclick = () => {
+      const current = state.screen.modal;
+      if (current) zoomBy(current.tile, 1.25);
+    };
+    $("screenZoomOut").onclick = () => {
+      const current = state.screen.modal;
+      if (current) zoomBy(current.tile, 0.8);
+    };
+    $("screenFullscreen").onclick = () => {
+      const modal = $("screenModal");
+      if (document.fullscreenElement) {
+        if (document.exitFullscreen) document.exitFullscreen().catch(() => {});
+      } else if (modal.requestFullscreen) {
+        modal.requestFullscreen().catch(() => toast("当前浏览器不支持全屏", "error"));
+      }
+    };
+    window.addEventListener("resize", () => {
+      const current = state.screen.modal;
+      if (current && current.tile.zoom == null) fitModalView(current.tile);
+    });
+    document.addEventListener("fullscreenchange", () => {
+      const current = state.screen.modal;
+      if (current && current.tile.zoom == null) {
+        setTimeout(() => {
+          if (state.screen.modal) fitModalView(state.screen.modal.tile);
+        }, 60);
+      }
+    });
+    document.addEventListener("keydown", (event) => {
+      const current = state.screen.modal;
+      if (!current) return;
+      if (event.key === "Escape") {
+        closeScreenModal();
+      } else if (event.key === "+" || event.key === "=") {
+        event.preventDefault();
+        zoomBy(current.tile, 1.25);
+      } else if (event.key === "-" || event.key === "_") {
+        event.preventDefault();
+        zoomBy(current.tile, 0.8);
+      } else if (event.key === "0") {
+        event.preventDefault();
+        fitModalView(current.tile);
+        setZoomLabel(current.tile);
+      }
+    });
+    const stage = $("screenStage");
+    stage.addEventListener(
+      "wheel",
+      (event) => {
+        const current = state.screen.modal;
+        if (!current) return;
+        event.preventDefault();
+        zoomBy(current.tile, event.deltaY < 0 ? 1.15 : 0.87);
+      },
+      { passive: false }
+    );
+    stage.addEventListener("dblclick", () => {
+      const current = state.screen.modal;
+      if (!current) return;
+      if (current.tile.zoom == null) setModalZoom(current.tile, 1);
+      else fitModalView(current.tile);
+      setZoomLabel(current.tile);
+    });
+    let pan = null;
+    stage.addEventListener("pointerdown", (event) => {
+      const current = state.screen.modal;
+      if (!current || current.tile.zoom == null) return;
+      pan = { x: event.clientX, y: event.clientY, left: stage.scrollLeft, top: stage.scrollTop };
+      stage.classList.add("panning");
+      try {
+        stage.setPointerCapture(event.pointerId);
+      } catch (err) {
+        /* ignore */
+      }
+    });
+    stage.addEventListener("pointermove", (event) => {
+      if (!pan) return;
+      stage.scrollLeft = pan.left - (event.clientX - pan.x);
+      stage.scrollTop = pan.top - (event.clientY - pan.y);
+    });
+    const endPan = (event) => {
+      if (!pan) return;
+      pan = null;
+      stage.classList.remove("panning");
+      try {
+        stage.releasePointerCapture(event.pointerId);
+      } catch (err) {
+        /* ignore */
+      }
+    };
+    stage.addEventListener("pointerup", endPan);
+    stage.addEventListener("pointercancel", endPan);
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden && state.screen.tiles.size) stopScreen();
+    });
 
     bindPoolDropdown("deployPool");
     bindPoolDropdown("workerPool");

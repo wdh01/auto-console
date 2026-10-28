@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import uuid
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -9,7 +10,7 @@ from typing import Any
 
 from ..config import ServerConfig
 from ..fsutil import iso_now
-from ..protocol import TaskStatus
+from ..protocol import Message, TaskStatus
 
 
 @dataclass
@@ -70,6 +71,7 @@ class AgentSession:
         self.state: dict[str, Any] = {}
         self.pending: dict[str, TaskRecord] = {}
         self.current_task_id: str | None = None
+        self.screen_stream_id: str | None = None
         self.closed = False
         self.connection: Any = None
 
@@ -94,6 +96,7 @@ class AgentSession:
             "info": self.info,
             "state": self.state,
             "running_task": self.current_task_id,
+            "screen_streaming": bool(self.screen_stream_id),
         }
 
 
@@ -132,6 +135,9 @@ class Registry:
         self.agents: dict[str, AgentSession] = {}
         self.tasks: dict[str, TaskRecord] = {}
         self.artifacts: dict[str, dict[str, Any]] = {}
+        self.screens: dict[str, set[Any]] = {}
+        self._screen_params: dict[str, dict[str, Any]] = {}
+        self._screen_lock = asyncio.Lock()
         self._task_order: deque[str] = deque()
         self._lock = asyncio.Lock()
         self._load_artifacts()
@@ -216,6 +222,85 @@ class Registry:
                 return agent
         return None
 
+    async def screen_watch(
+        self, websocket: Any, agent_id: str, params: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Subscribe one GUI socket to an agent screen.
+
+        Several consoles can watch the same machine: the first subscriber picks
+        the capture parameters, later ones share that stream.
+        """
+        session = self.find_agent(agent_id)
+        if session is None or session.closed:
+            raise LookupError("agent is offline")
+        async with self._screen_lock:
+            watchers = self.screens.setdefault(agent_id, set())
+            fresh = not watchers
+            watchers.add(websocket)
+            stream_id = session.screen_stream_id
+            start = fresh or not stream_id
+            if start:
+                stream_id = uuid.uuid4().hex[:12]
+                session.screen_stream_id = stream_id
+                self._screen_params[agent_id] = dict(params)
+        if start:
+            await session.send(
+                {
+                    "type": Message.SCREEN_START.value,
+                    "stream_id": stream_id,
+                    "params": params,
+                }
+            )
+            await self.notify_agents()
+        return {"stream_id": stream_id, "shared": not start}
+
+    async def screen_unwatch(self, websocket: Any, agent_id: str) -> None:
+        async with self._screen_lock:
+            watchers = self.screens.get(agent_id)
+            if not watchers:
+                return
+            watchers.discard(websocket)
+            if watchers:
+                return
+            self.screens.pop(agent_id, None)
+            self._screen_params.pop(agent_id, None)
+            session = self.find_agent(agent_id)
+            stream_id = session.screen_stream_id if session is not None else None
+            if session is not None:
+                session.screen_stream_id = None
+        if session is not None:
+            await session.send(
+                {"type": Message.SCREEN_STOP.value, "stream_id": stream_id}
+            )
+            await self.notify_agents()
+
+    async def screen_unwatch_all(self, websocket: Any) -> None:
+        for agent_id in list(self.screens):
+            await self.screen_unwatch(websocket, agent_id)
+
+    async def screen_publish(self, agent_id: str, frame: bytes) -> None:
+        watchers = list(self.screens.get(agent_id) or ())
+        dead: list[Any] = []
+        for websocket in watchers:
+            try:
+                await asyncio.wait_for(websocket.send_bytes(frame), timeout=5)
+            except Exception:
+                dead.append(websocket)
+        for websocket in dead:
+            await self.screen_unwatch(websocket, agent_id)
+
+    async def screen_notify(self, agent_id: str, message: dict[str, Any]) -> None:
+        watchers = list(self.screens.get(agent_id) or ())
+        payload = {**message, "agent_id": agent_id}
+        dead: list[Any] = []
+        for websocket in watchers:
+            try:
+                await websocket.send_json(payload)
+            except Exception:
+                dead.append(websocket)
+        for websocket in dead:
+            await self.screen_unwatch(websocket, agent_id)
+
     async def register(self, session: AgentSession) -> None:
         async with self._lock:
             old = self.agents.get(session.id)
@@ -225,11 +310,36 @@ class Registry:
                     await old.websocket.close(code=1012)
             self.agents[session.id] = session
         await self.notify_agents()
+        params = self._screen_params.get(session.id)
+        if params and self.screens.get(session.id):
+            stream_id = uuid.uuid4().hex[:12]
+            session.screen_stream_id = stream_id
+            await session.send(
+                {
+                    "type": Message.SCREEN_START.value,
+                    "stream_id": stream_id,
+                    "params": params,
+                }
+            )
+            await self.notify_agents()
 
     async def unregister(self, session: AgentSession) -> None:
         async with self._lock:
-            if self.agents.get(session.id) is session:
+            current = self.agents.get(session.id) is session
+            if current:
                 del self.agents[session.id]
+        if current:
+            session.screen_stream_id = None
+            watchers = list(self.screens.get(session.id) or ())
+            for websocket in watchers:
+                with contextlib.suppress(Exception):
+                    await websocket.send_json(
+                        {
+                            "type": Message.SCREEN_STATE.value,
+                            "agent_id": session.id,
+                            "state": "offline",
+                        }
+                    )
         for task_id in list(session.pending):
             task = self.tasks.get(task_id)
             if task is not None and task.status in (

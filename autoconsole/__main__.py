@@ -37,6 +37,13 @@ def build_parser() -> argparse.ArgumentParser:
     agent.add_argument("--work-pool", default=None, help="default work pool name")
     agent.add_argument("--worker-type", default=None, choices=["process", "docker", "kubernetes"])
     agent.add_argument("--worker-limit", type=int, default=None)
+    agent.add_argument(
+        "--screen",
+        dest="screen_enabled",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="allow the console to watch this machine's screen (default on)",
+    )
     return parser
 
 
@@ -94,6 +101,7 @@ def run_agent(args: argparse.Namespace) -> int:
     _apply(args.work_pool, config, "default_work_pool")
     _apply(args.worker_type, config, "default_worker_type")
     _apply(args.worker_limit, config, "default_worker_limit")
+    _apply(args.screen_enabled, config, "screen_enabled")
     config.work_dir = Path(config.work_dir).expanduser().resolve()
     config.ensure_dirs()
 

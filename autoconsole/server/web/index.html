@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>AutoConsole · Prefect 控制台</title>
+<title>AutoConsole</title>
 <link rel="stylesheet" href="/static/style.css" />
 <script>
   (function () {
@@ -18,7 +18,7 @@
     <span class="logo">AC</span>
     <div>
       <h1>AutoConsole</h1>
-      <p>Prefect 部署与文件分发控制台</p>
+      <p>脚本部署与监看控制台</p>
     </div>
   </div>
   <div class="topbar-right">
@@ -58,6 +58,7 @@
   <main class="main">
     <nav class="tabs" id="tabs">
       <button class="tab active" data-tab="files">文件分发</button>
+      <button class="tab" data-tab="screen">屏幕监看</button>
       <button class="tab" data-tab="deploy">部署 / 触发</button>
       <button class="tab" data-tab="workers">Worker 进程</button>
       <button class="tab" data-tab="runs">运行记录</button>
@@ -119,6 +120,47 @@
           <div class="tree" id="fileTree"></div>
           <pre class="viewer" id="fileViewer">选择一个文件查看内容</pre>
         </div>
+      </div>
+    </section>
+
+    <section class="panel" id="tab-screen">
+      <div class="card">
+        <div class="row">
+          <div class="field"><label for="screenFps">帧率</label>
+            <select id="screenFps">
+              <option value="1">1 fps</option>
+              <option value="2" selected>2 fps</option>
+              <option value="3">3 fps</option>
+              <option value="5">5 fps</option>
+            </select>
+          </div>
+          <div class="field"><label for="screenWidth">宽度</label>
+            <select id="screenWidth">
+              <option value="640">640 px</option>
+              <option value="960">960 px</option>
+              <option value="1280" selected>1280 px</option>
+            </select>
+          </div>
+          <div class="field"><label for="screenQuality">画质</label>
+            <select id="screenQuality">
+              <option value="40">40（省流量）</option>
+              <option value="55" selected>55</option>
+              <option value="70">70（清晰）</option>
+            </select>
+          </div>
+          <div class="field"><label for="screenAgentPick">只盯一台</label>
+            <select id="screenAgentPick"><option value="">跟随左侧勾选</option></select>
+          </div>
+        </div>
+        <div class="row">
+          <button class="primary" id="screenStartBtn">开始监看</button>
+          <button class="ghost" id="screenStopBtn">全部停止</button>
+          <span class="hint" id="screenHint">勾选左侧机器后点开始。画面只读，不会向客户机发送任何键鼠操作。</span>
+        </div>
+        <p class="hint">帧只在打开本页且窗口可见时推送。RDP 窗口最小化期间无法抓屏（Windows 会暂停该会话的显示表面），请还原窗口或把 RDP 放到第二个虚拟桌面（Win+Ctrl+D）；还原后画面会自动继续，不用重新点开始。双击画面可放大查看。</p>
+      </div>
+      <div class="screen-grid" id="screenGrid">
+        <div class="muted" id="screenEmpty">尚未开始监看</div>
       </div>
     </section>
 
@@ -243,6 +285,23 @@
       </div>
     </section>
   </main>
+</div>
+
+<div class="screen-modal hidden" id="screenModal">
+  <div class="screen-modal-box">
+    <div class="screen-modal-head">
+      <strong id="screenModalTitle">屏幕监看</strong>
+      <span class="screen-modal-hint">滚轮缩放 · 拖拽平移 · Esc 关闭</span>
+      <span class="screen-zoom" id="screenZoomLabel">适应</span>
+      <button class="ghost small" id="screenZoomOut" title="缩小">−</button>
+      <button class="ghost small" id="screenZoomIn" title="放大">+</button>
+      <button class="ghost small" id="screenZoomFit">适应窗口</button>
+      <button class="ghost small" id="screenZoomActual">1:1</button>
+      <button class="ghost small" id="screenFullscreen">全屏</button>
+      <button class="ghost small" id="screenModalClose">关闭</button>
+    </div>
+    <div class="screen-stage" id="screenStage"></div>
+  </div>
 </div>
 
 <div class="modal hidden" id="tokenModal">

@@ -22,13 +22,13 @@ AutoConsole 是一个图形化控制台，用来把「部署 flow / 启动 Prefe
    AutoConsole   -   Prefect control plane
 ==========================================================
 
-   [1]  Start control server (web GUI)
-   [2]  Start worker agent
-   [3]  Show runtime info
-   [0]  Quit
+   1  Start the server and open the web GUI
+   3  Show the bundled runtime
+   0  Quit
 ```
 
-15 秒不操作会自动启动控制端，直接回车也行。
+选择 1 会先弹出一个 **Prefect Server** 窗口，再在当前窗口启动控制端，所以一共两个黑窗口。
+直接回车等同于选择 1。
 
 也可以绕过菜单，用命令行参数：
 
@@ -112,6 +112,11 @@ Agent 启动后，GUI 的机器列表里就会出现这台机器。agent 会自�
 | `work_pool` | `--work-pool` |
 | `worker_type` | `--worker-type` |
 | `worker_limit` | `--worker-limit` |
+| `screen_enabled` | `--screen / --no-screen`（默认开） |
+| `screen_fps` | 默认 2，范围 0.5–10 |
+| `screen_quality` | 默认 55，范围 25–90 |
+| `screen_max_width` | 默认 1280，范围 320–1920 |
+| `screenshot_on_error` | 任务失败时自动截图，默认开 |
 
 ---
 
@@ -206,6 +211,27 @@ curl -X POST http://127.0.0.1:8787/api/tasks \
 - 每台机器的在线状态、Prefect 版本、work pool 列表。
 - worker 状态（来自 Prefect API）与 agent 本地托管的 worker 日志。
 - deployment 列表、运行记录、单个任务的实时日志与结果。
+- 屏幕监看（见下一节）。
+
+### 屏幕监看
+
+GUI 的「屏幕监看」页可以同时看多台机器，用来确认自动化到底跑成了什么样：
+
+- **只读**：只传 JPEG 画面，不发送鼠标键盘事件，物理上不可能误操作。
+- **按需**：只有打开监看页并且窗口可见时才推流；切走标签页、控制台窗口隐藏、关闭控制台都会让 agent 立刻停止抓屏。
+- **可调**：1–5 fps、640–1280 px 宽、三档画质；多显示器可逐台切换（`全部屏幕` 或单块屏）。
+- **放大查看**：双击画面或点卡片上的「放大」进入大屏模式；滚轮缩放、拖拽平移、`1:1` / `适应窗口` / 浏览器全屏，`Esc` 退出。
+- **走现有连接**：帧复用 agent 的 WebSocket，不额外开端口，NAT / 防火墙后面也能用。
+- 同一台机器可以被多个控制台同时监看，服务端只维持一条抓屏流并转发给所有观看者。
+- 抓屏依赖内置 runtime 里的 `mss` + `Pillow`（已打包）；agent 侧参数在 `agent.conf` 的 `screen_*` 项里。
+
+带宽参考：1280×720 / 2 fps / 画质 55 约 100–200 KB/s 每台。多机网格建议降到 640 px、1 fps。
+
+任务失败时 agent 会自动抓一张桌面图存到 `~/.autoconsole/screenshots/<task_id>.jpg`，路径会写进任务日志（可用 `screenshot_on_error = false` 关闭）。也可以直接下发 `screenshot` 任务按需取图。
+
+> 限制：抓屏要求 agent 跑在**交互式登录会话**里（`start_agent.bat` 默认如此）。若把 agent 改成 Windows 服务（session 0），桌面永远抓不到 —— 这是 GDI 抓屏的固有限制，不是故障。锁屏、RDP 会话断开时会暂停并自动重试。
+>
+> **RDP 最小化**：抓屏抓的是 agent 所在会话的桌面。RDP 窗口一旦最小化（或锁屏、会话断开），Windows 会暂停该会话的显示表面，抓屏随之暂停；恢复窗口后会自动续流，不需要重新点「开始监看」。需要长时间离开又不想保留 RDP 窗口时，可管理员执行 `tscon <会话ID> /dest:console` 把会话还给物理控制台，或改用第二个虚拟桌面（`Win+Ctrl+D`）放置 RDP 窗口，而不是最小化。
 
 ---
 
@@ -258,7 +284,7 @@ curl -H "Authorization: Bearer <token>" http://127.0.0.1:8787/api/tasks/<task_id
 
 ### Agent 任务类型
 
-文件类：`agent_info`、`sync_files`、`install_deps`、`list_projects`、`browse_files`、`read_file`、`write_file`、`delete_path`
+文件类：`agent_info`、`sync_files`、`install_deps`、`list_projects`、`browse_files`、`read_file`、`write_file`、`delete_path`、`screenshot`
 
 Prefect 类：`prefect_info`、`ensure_work_pool`、`start_worker`、`stop_worker`、`list_workers`、`deploy_flow`、`undeploy_flow`、`pause_deployment`、`resume_deployment`、`trigger_deployment`、`list_deployments`、`list_flow_runs`
 
@@ -290,6 +316,7 @@ autoconsole/
     connection.py        AgentClient：重连、心跳、任务执行
     handlers.py          任务 handler 注册表
     prefect_ops.py       Prefect API / worker / deployment 封装
+    screen.py            桌面抓屏 / JPEG 编码 / 推流线程
 tools/
   build_runtime.py       重新打包 runtime\python
   runtime_sitecustomize.py  注入到 runtime 的隔离 shim
@@ -337,6 +364,9 @@ AutoConsole.bat info            :: 确认新版本
 | worker 状态 `NotReady` | worker 正在注册或 Prefect API 不可达，看 agent 日志 |
 | 同步后文件对不上 | 确认没有命中排除规则；镜像模式会删除目标端多余文件 |
 | 日志里有 `coerced ... to str` | 内部序列化告警，已在 Prefect 3.8.x 上清零；若再次出现请附上具体任务 |
+| 屏幕监看一直黑屏 | agent 是否跑在登录会话（不是 Windows 服务）；机器是否锁屏 / 显示器休眠 |
+| RDP 最小化后画面中断 | 正常现象：显示表面被暂停，1.5 秒重试一次，恢复窗口后自动续流；长期离开用 `tscon <会话ID> /dest:console` 或把 RDP 窗口放到第二个虚拟桌面 |
+| 监看提示缺少 mss / pillow | 该机器的 `runtime\` 是旧版本，用新版整个文件夹覆盖，或 `pip install mss pillow` |
 | 控制台中文乱码 | bat 已内置 UTF-8；若仍乱码，先执行 `chcp 65001` |
 
 调试：
@@ -354,3 +384,6 @@ python -m compileall -q autoconsole
 - 代码分发依赖 ZIP，不保留符号链接与文件权限位。
 - 认证是单一共享 token，适合内网；暴露到公网请自行加反向代理与 TLS。
 - 内置 runtime 只针对 Windows x64 + CPython 3.14 构建；其他平台请自行 `pip install -e .`。
+- 屏幕监看是「慢速截图」而不是视频：1–5 fps、有压缩、无声音。需要实时操作请另配 VNC / 远控工具。
+- 屏幕监看要求 agent 在交互式登录会话中运行。Windows 服务（session 0）无法抓屏；RDP 窗口最小化、锁屏、会话断开时抓屏会暂停，恢复后自动继续。
+- 屏幕帧走 agent 的 WebSocket，单机带宽约 0.1–0.5 MB/s；多机同时监看请降低帧率和宽度。

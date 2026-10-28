@@ -37,6 +37,24 @@ def env_path(name: str, default: Path) -> Path:
     return Path(raw) if raw else default
 
 
+def env_bool(name: str, default: bool) -> bool:
+    raw = env_str(name, "").strip().lower()
+    if not raw:
+        return default
+    return raw not in ("0", "false", "no", "off")
+
+
+def parse_bool(value: Any, default: bool = False) -> bool:
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    text = str(value).strip().lower()
+    if not text:
+        return default
+    return text not in ("0", "false", "no", "off")
+
+
 def load_agent_conf(path: Path | None = None) -> dict[str, str]:
     """Read an optional ``agent.conf`` so one-click starts need no arguments.
 
@@ -170,6 +188,11 @@ class AgentConfig:
     reconnect_min_delay: float = 1.0
     reconnect_max_delay: float = 20.0
     heartbeat_interval: float = 15.0
+    screen_enabled: bool = True
+    screen_fps: float = 2.0
+    screen_quality: int = 55
+    screen_max_width: int = 1280
+    screenshot_on_error: bool = True
 
     def resolve(self) -> "AgentConfig":
         import os
@@ -193,6 +216,19 @@ class AgentConfig:
         if conf.get("worker_limit"):
             with contextlib.suppress(ValueError):
                 self.default_worker_limit = int(conf["worker_limit"])
+        if conf.get("screen_enabled"):
+            self.screen_enabled = parse_bool(conf["screen_enabled"], True)
+        if conf.get("screenshot_on_error"):
+            self.screenshot_on_error = parse_bool(conf["screenshot_on_error"], True)
+        if conf.get("screen_fps"):
+            with contextlib.suppress(ValueError):
+                self.screen_fps = float(conf["screen_fps"])
+        if conf.get("screen_quality"):
+            with contextlib.suppress(ValueError):
+                self.screen_quality = int(conf["screen_quality"])
+        if conf.get("screen_max_width"):
+            with contextlib.suppress(ValueError):
+                self.screen_max_width = int(conf["screen_max_width"])
 
         self.server_url = env_str("SERVER_URL", self.server_url).rstrip("/")
         self.token = env_str("TOKEN", self.token)
@@ -207,6 +243,12 @@ class AgentConfig:
         self.pip_index_url = env_str("PIP_INDEX_URL", self.pip_index_url)
         self.default_work_pool = env_str("WORK_POOL", self.default_work_pool)
         self.default_worker_limit = env_int("WORKER_LIMIT", self.default_worker_limit)
+        self.screen_enabled = env_bool("SCREEN_ENABLED", self.screen_enabled)
+        self.screenshot_on_error = env_bool("SCREENSHOT_ON_ERROR", self.screenshot_on_error)
+        with contextlib.suppress(ValueError):
+            self.screen_fps = float(env_str("SCREEN_FPS", str(self.screen_fps)))
+        self.screen_quality = env_int("SCREEN_QUALITY", self.screen_quality)
+        self.screen_max_width = env_int("SCREEN_MAX_WIDTH", self.screen_max_width)
         env_json = env_str("PREFECT_EXTRA_ENV", "")
         if env_json:
             import json
@@ -236,4 +278,9 @@ class AgentConfig:
             "default_worker_type": self.default_worker_type,
             "default_worker_limit": self.default_worker_limit,
             "max_preview_bytes": self.max_preview_bytes,
+            "screen_enabled": self.screen_enabled,
+            "screen_fps": self.screen_fps,
+            "screen_quality": self.screen_quality,
+            "screen_max_width": self.screen_max_width,
+            "screenshot_on_error": self.screenshot_on_error,
         }

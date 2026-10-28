@@ -67,13 +67,12 @@ echo ==========================================================
 echo    AutoConsole   -   Prefect control plane
 echo ==========================================================
 echo.
-echo    1  Start the control server and open the web GUI
-echo    2  Start the worker agent
-echo    3  Show the bundled runtime
+echo    1  Start the server and open the web GUI
+echo    2  Show the bundled runtime
 echo    0  Quit
 echo.
 set "PICK="
-set /p "PICK=    Enter 1, 2 or 3, 0 to quit, Enter alone starts the control server: "
+set /p "PICK=    Enter 1 or 2, 0 to quit, Enter alone starts the server: "
 if not defined PICK (
     set /a BLANKS+=1
     if !BLANKS! GEQ 2 goto bye
@@ -84,8 +83,7 @@ set "BLANKS=0"
 
 :dispatch
 if "%PICK%"=="1" goto sub_serve
-if "%PICK%"=="2" goto sub_agent
-if "%PICK%"=="3" goto sub_info
+if "%PICK%"=="2" goto sub_info
 if "%PICK%"=="0" goto bye
 echo    [%PICK%] is not a valid choice.
 timeout /t 2 >nul
@@ -94,6 +92,10 @@ goto menu
 rem ------------------------------------------------------------
 :sub_serve
 cls
+echo Starting the Prefect server in a new window...
+start "Prefect Server" /D "%CD%" cmd /k call start_prefect_server.bat
+ping -n 3 127.0.0.1 >nul
+echo.
 echo Starting the control server...
 echo Close this window or press Ctrl+C to stop it.
 echo.

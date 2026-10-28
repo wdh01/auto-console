@@ -35,6 +35,8 @@ ROOTS = [
     "httpx",
     "python-multipart",
     "pip",
+    "mss",
+    "pillow",
 ]
 
 # Stdlib trees that only bloat the bundle.

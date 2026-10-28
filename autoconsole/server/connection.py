@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import Any
 
 from ..fsutil import iso_now
-from ..protocol import Message, TaskStatus
+from ..protocol import Message, TaskStatus, pack_gui_frame
 from .state import AgentSession, Registry, TaskRecord
 
 
@@ -21,15 +22,35 @@ class AgentConnection:
             if websocket.client is not None:
                 self.session.remote = getattr(websocket.client, "host", "") or ""
             while True:
-                message = await websocket.receive_json()
+                event = await websocket.receive()
+                if event.get("type") == "websocket.disconnect":
+                    break
                 self.session.last_seen = iso_now()
-                await self._route(message)
+                text = event.get("text")
+                if text is not None:
+                    try:
+                        message = json.loads(text)
+                    except ValueError:
+                        continue
+                    if isinstance(message, dict):
+                        await self._route(message)
+                    continue
+                frame = event.get("bytes")
+                if frame:
+                    await self._on_screen_frame(frame)
         except Exception:
             pass
         finally:
             self.session.closed = True
             if self.registry.agents.get(agent_id) is self.session:
                 await self.registry.unregister(self.session)
+
+    async def _on_screen_frame(self, data: bytes) -> None:
+        if not self.registry.screens.get(self.session.id):
+            return
+        await self.registry.screen_publish(
+            self.session.id, pack_gui_frame(self.session.id, data)
+        )
 
     async def _route(self, message: dict[str, Any]) -> None:
         kind = message.get("type")
@@ -45,6 +66,14 @@ class AgentConnection:
             self._on_task_log(message)
         elif kind == Message.TASK_PROGRESS.value:
             self._on_task_progress(message)
+        elif kind in (Message.SCREEN_INFO.value, Message.SCREEN_STATE.value):
+            if kind == Message.SCREEN_STATE.value and message.get("state") in (
+                "error",
+                "stopped",
+            ):
+                self.session.screen_stream_id = None
+                await self.registry.notify_agents()
+            await self.registry.screen_notify(self.session.id, message)
         elif kind == Message.STATUS.value:
             self.session.state = message.get("state") or {}
             if message.get("info") is not None:

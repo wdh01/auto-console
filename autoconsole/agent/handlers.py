@@ -24,6 +24,7 @@ from ..fsutil import (
 )
 from ..protocol import TaskCancelled
 from .prefect_ops import PrefectOps
+from .screen import ScreenUnavailable, capture_jpeg, save_jpeg
 
 
 class TaskContext:
@@ -75,6 +76,7 @@ class TaskHandlers:
             "trigger_deployment": self.trigger_deployment,
             "list_deployments": self.list_deployments,
             "list_flow_runs": self.list_flow_runs,
+            "screenshot": self.screenshot,
         }
 
     def resolve(self, kind: str) -> Callable[[TaskContext], Awaitable[Any]]:
@@ -95,6 +97,39 @@ class TaskHandlers:
         info["time"] = iso_now()
         info["projects"] = self._project_names()
         return info
+
+    async def screenshot(self, ctx: TaskContext) -> dict[str, Any]:
+        if not self.config.screen_enabled:
+            raise RuntimeError("screen capture is disabled in agent.conf")
+        monitor = int(ctx.param("monitor") or 0)
+        max_width = int(ctx.param("max_width") or self.config.screen_max_width)
+        quality = int(ctx.param("quality") or self.config.screen_quality)
+        save = bool(ctx.param("save", True))
+        inline = bool(ctx.param("inline", False))
+        try:
+            jpeg, width, height = await asyncio.to_thread(
+                capture_jpeg, monitor, max_width, quality
+            )
+        except ScreenUnavailable as exc:
+            raise RuntimeError(str(exc)) from exc
+        result: dict[str, Any] = {
+            "width": width,
+            "height": height,
+            "monitor": monitor,
+            "size": len(jpeg),
+            "saved": None,
+        }
+        if save:
+            path = await asyncio.to_thread(
+                save_jpeg, jpeg, f"task-{ctx.task_id}.jpg"
+            )
+            result["saved"] = str(path)
+        if inline:
+            import base64
+
+            result["image"] = base64.b64encode(jpeg).decode("ascii")
+        ctx.log(f"captured {width}x{height} JPEG ({len(jpeg)} bytes)", "info")
+        return result
 
     async def prefect_info(self, ctx: TaskContext) -> dict[str, Any]:
         result = await self._prefect_call("_a_ping", timeout=30)

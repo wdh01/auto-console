@@ -12,9 +12,10 @@ import websockets
 
 from ..config import AgentConfig
 from ..fsutil import iso_now
-from ..protocol import Message, PROTOCOL_VERSION, TaskCancelled, fail, ok
+from ..protocol import Message, PROTOCOL_VERSION, TaskCancelled, fail, ok, pack_screen_frame
 from .handlers import TaskContext, TaskHandlers
 from .prefect_ops import PrefectOps
+from .screen import ScreenStream, capture_jpeg, list_monitors, save_jpeg
 
 
 def ws_url(server_url: str, path: str, token: str) -> str:
@@ -35,6 +36,9 @@ class AgentClient:
         self.handlers = TaskHandlers(config, self.prefect)
         self.loop: asyncio.AbstractEventLoop | None = None
         self._outbox: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
+        self._frames: asyncio.Queue[bytes] = asyncio.Queue(maxsize=1)
+        self._screen: ScreenStream | None = None
+        self._send_lock = asyncio.Lock()
         self._cancelled: set[str] = set()
         self._running: dict[str, asyncio.Task[Any]] = {}
         self._stopping = False
@@ -111,6 +115,7 @@ class AgentClient:
             try:
                 async with asyncio.TaskGroup() as group:
                     group.create_task(self._writer(websocket))
+                    group.create_task(self._frame_writer(websocket))
                     group.create_task(self._heartbeat(websocket))
                     group.create_task(self._reader(websocket))
             except BaseExceptionGroup as group_error:
@@ -119,6 +124,8 @@ class AgentClient:
                         continue
                     raise exc from None
                 raise
+            finally:
+                await self._stop_screen()
 
     async def _writer(self, websocket: Any) -> None:
         while True:
@@ -130,7 +137,14 @@ class AgentClient:
             except (TypeError, ValueError) as exc:
                 self.log(f"dropping unserializable {message.get('type')!r} message: {exc}", "error")
                 continue
-            await websocket.send(payload)
+            async with self._send_lock:
+                await websocket.send(payload)
+
+    async def _frame_writer(self, websocket: Any) -> None:
+        while True:
+            frame = await self._frames.get()
+            async with self._send_lock:
+                await websocket.send(frame)
 
     def _coercer(self, message: dict[str, Any]) -> Any:
         def coerce(value: Any) -> str:
@@ -186,6 +200,10 @@ class AgentClient:
             return
         if kind == Message.TASK.value:
             await self._start_task(message)
+        elif kind == Message.SCREEN_START.value:
+            await self._start_screen(message)
+        elif kind == Message.SCREEN_STOP.value:
+            await self._stop_screen()
         elif kind == Message.TASK_CANCEL.value:
             task_id = str(message.get("task_id", ""))
             self._cancelled.add(task_id)
@@ -202,6 +220,83 @@ class AgentClient:
                 "text": text,
             }
         )
+
+    def _screen_error(self, stream_id: str, message: str) -> None:
+        self.emit(
+            {
+                "type": Message.SCREEN_STATE.value,
+                "state": "error",
+                "stream_id": stream_id,
+                "message": message,
+            }
+        )
+
+    async def _start_screen(self, message: dict[str, Any]) -> None:
+        stream_id = str(message.get("stream_id") or "")
+        params = dict(message.get("params") or {})
+        await self._stop_screen()
+        if not self.config.screen_enabled:
+            self._screen_error(stream_id, "screen capture is disabled in agent.conf")
+            return
+        source = str(params.get("source") or "desktop")
+        if source != "desktop":
+            self._screen_error(stream_id, f"unsupported screen source: {source}")
+            return
+        try:
+            monitors = await asyncio.to_thread(list_monitors)
+        except Exception as exc:
+            self._screen_error(stream_id, f"{type(exc).__name__}: {exc}")
+            return
+        self.emit(
+            {
+                "type": Message.SCREEN_INFO.value,
+                "stream_id": stream_id,
+                "monitors": monitors,
+            }
+        )
+        defaults = {
+            "fps": self.config.screen_fps,
+            "quality": self.config.screen_quality,
+            "max_width": self.config.screen_max_width,
+        }
+        stream = ScreenStream(
+            params,
+            defaults,
+            on_frame=self._queue_frame,
+            on_event=self.emit,
+            stream_id=stream_id,
+        )
+        self._screen = stream
+        stream.start()
+        self.log(
+            f"screen stream {stream_id[:8]} started "
+            f"({stream.params['fps']:g} fps, q{stream.params['quality']}, "
+            f"{stream.params['max_width']}px)"
+        )
+
+    async def _stop_screen(self) -> None:
+        stream, self._screen = self._screen, None
+        if stream is None:
+            return
+        await asyncio.to_thread(stream.stop)
+        self.log("screen stream stopped")
+
+    def _queue_frame(self, jpeg: bytes, seq: int, width: int, height: int) -> None:
+        """Runs on the capture thread; hand the frame to the event loop."""
+        payload = pack_screen_frame(seq, width, height, jpeg)
+        loop = self.loop
+        if loop is None or loop.is_closed():
+            return
+        with contextlib.suppress(RuntimeError):
+            loop.call_soon_threadsafe(self._push_frame, payload)
+
+    def _push_frame(self, payload: bytes) -> None:
+        # Latest frame wins: a slow link must not build up a backlog.
+        while self._frames.full():
+            with contextlib.suppress(asyncio.QueueEmpty):
+                self._frames.get_nowait()
+        with contextlib.suppress(asyncio.QueueFull):
+            self._frames.put_nowait(payload)
 
     async def _start_task(self, message: dict[str, Any]) -> None:
         task_id = str(message.get("task_id", ""))
@@ -240,6 +335,11 @@ class AgentClient:
             detail = traceback.format_exc(limit=8)
             result = fail(f"{type(exc).__name__}: {exc}", kind=type(exc).__name__, detail=detail)
             self._send_log(task_id, detail.strip(), "error")
+            if self.config.screenshot_on_error and kind != "screenshot":
+                screenshot = await self._failure_screenshot(task_id)
+                if screenshot:
+                    result["error"]["screenshot"] = screenshot
+                    self._send_log(task_id, f"failure screenshot: {screenshot}", "warn")
         finally:
             self._cancelled.discard(task_id)
         self.emit(
@@ -249,6 +349,22 @@ class AgentClient:
                 "result": result,
             }
         )
+
+    async def _failure_screenshot(self, task_id: str) -> str | None:
+        if not self.config.screen_enabled:
+            return None
+        try:
+            jpeg, _width, _height = await asyncio.to_thread(
+                capture_jpeg,
+                0,
+                self.config.screen_max_width,
+                self.config.screen_quality,
+            )
+            path = await asyncio.to_thread(save_jpeg, jpeg, f"{task_id}.jpg")
+            return str(path)
+        except Exception as exc:
+            self.log(f"failure screenshot unavailable: {type(exc).__name__}: {exc}", "warn")
+            return None
 
     async def stop(self) -> None:
         self._stopping = True

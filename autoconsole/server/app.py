@@ -354,14 +354,68 @@ def create_app(config: ServerConfig) -> FastAPI:
             )
             while True:
                 message = await websocket.receive_json()
-                if message.get("type") == "ping":
+                kind = message.get("type")
+                if kind == "ping":
                     await websocket.send_json({"type": "pong", "server_time": iso_now()})
+                elif kind == Message.SCREEN_WATCH.value:
+                    await _watch_screen(websocket, message)
+                elif kind == Message.SCREEN_UNWATCH.value:
+                    agent_id = str(message.get("agent_id") or "")
+                    if agent_id:
+                        await registry.screen_unwatch(websocket, agent_id)
         except WebSocketDisconnect:
             pass
         except Exception:
             pass
         finally:
+            await registry.screen_unwatch_all(websocket)
             await registry.hub.remove(websocket)
+
+    async def _watch_screen(websocket: WebSocket, message: dict[str, Any]) -> None:
+        agent_id = str(message.get("agent_id") or "")
+        if not agent_id:
+            await websocket.send_json(
+                {"type": Message.SCREEN_STATE.value, "state": "error", "message": "agent_id is required"}
+            )
+            return
+        try:
+            params = {
+                "source": str(message.get("source") or "desktop"),
+                "monitor": max(0, int(message.get("monitor") or 0)),
+                "fps": float(message.get("fps") or 2),
+                "max_width": int(message.get("max_width") or 1280),
+                "quality": int(message.get("quality") or 55),
+            }
+        except (TypeError, ValueError):
+            await websocket.send_json(
+                {
+                    "type": Message.SCREEN_STATE.value,
+                    "agent_id": agent_id,
+                    "state": "error",
+                    "message": "invalid screen parameters",
+                }
+            )
+            return
+        try:
+            result = await registry.screen_watch(websocket, agent_id, params)
+        except LookupError as exc:
+            await websocket.send_json(
+                {
+                    "type": Message.SCREEN_STATE.value,
+                    "agent_id": agent_id,
+                    "state": "error",
+                    "message": str(exc),
+                }
+            )
+            return
+        await websocket.send_json(
+            {
+                "type": Message.SCREEN_WATCH_OK.value,
+                "agent_id": agent_id,
+                "params": params,
+                **result,
+            }
+        )
 
     app.mount("/static", StaticFiles(directory=str(WEB_DIR)), name="static")
 
