@@ -20,6 +20,20 @@
       requested: new Map(),
       modal: null,
     },
+    logs: {
+      agentId: "",
+      dir: "",
+      file: "",
+      pageStarts: [],
+      pageIndex: 0,
+      next: null,
+      eof: true,
+      tail: false,
+      offset: 0,
+      size: 0,
+      mtime: null,
+      lineCount: 0,
+    },
   };
 
   const $ = (id) => document.getElementById(id);
@@ -306,7 +320,7 @@
   }
 
   function syncAgentSelects() {
-    ["browseAgent", "deployListAgent", "workerAgent", "runsAgent"].forEach((id) => {
+    ["browseAgent", "deployListAgent", "workerAgent", "runsAgent", "logAgent"].forEach((id) => {
       const select = $(id);
       if (!select) return;
       const previous = select.value;
@@ -1058,6 +1072,162 @@
     }
   }
 
+  function logAgentId() {
+    const select = $("logAgent");
+    return select ? select.value : "";
+  }
+
+  function logFileBase(path) {
+    const parts = String(path || "").split("/");
+    return parts[parts.length - 1] || path;
+  }
+
+  function markLogFileActive() {
+    Array.from(document.querySelectorAll("#logFileList .log-file")).forEach((node) => {
+      node.classList.toggle("active", node.dataset.logName === state.logs.file);
+    });
+  }
+
+  async function loadLogFiles(path) {
+    const agentId = logAgentId();
+    if (!agentId) {
+      toast("没有在线机器", "error");
+      return;
+    }
+    if (path !== undefined) $("logDirInput").value = path;
+    const dir = $("logDirInput").value.trim();
+    const box = $("logFileList");
+    box.innerHTML = '<div class="muted">加载中…</div>';
+    try {
+      const data = await postJson("/api/logs/list", { agent_id: agentId, path: dir });
+      const result = data.result || {};
+      state.logs.agentId = agentId;
+      state.logs.dir = result.path || "";
+      $("logDirHint").textContent = "目录：" + (result.absolute || result.path || dir || ".");
+      const entries = result.entries || [];
+      if (!entries.length) {
+        box.innerHTML = '<div class="muted">（空目录）</div>';
+        return;
+      }
+      box.innerHTML = entries
+        .map((entry) => {
+          const full = result.path ? result.path + "/" + entry.name : entry.name;
+          const meta = entry.is_dir ? "目录" : fmtBytes(entry.size);
+          const active = !entry.is_dir && full === state.logs.file ? " active" : "";
+          return `<div class="log-file${entry.is_dir ? " dir" : ""}${active}" data-log-name="${esc(full)}" data-log-dir="${entry.is_dir}">
+            <span class="log-file-name">${esc(entry.name)}</span>
+            <span class="log-file-meta">${esc(meta)}</span>
+          </div>`;
+        })
+        .join("");
+    } catch (err) {
+      box.innerHTML = `<div class="muted">${esc(err.message)}</div>`;
+      toast(err.message, "error");
+    }
+  }
+
+  function renderLogPager() {
+    const parts = [];
+    parts.push(state.logs.tail ? "末尾" : `第 ${state.logs.pageIndex + 1} 页`);
+    parts.push(`${state.logs.lineCount} 行`);
+    parts.push(fmtBytes(state.logs.size));
+    if (state.logs.mtime) {
+      parts.push("更新 " + new Date(state.logs.mtime * 1000).toLocaleString(undefined, { hour12: false }));
+    }
+    $("logPageInfo").textContent = parts.join(" · ");
+    $("logPrev").disabled = state.logs.tail || state.logs.pageIndex <= 0;
+    $("logNext").disabled = state.logs.tail || !!state.logs.eof;
+  }
+
+  async function loadLogPage(options) {
+    const opts = options || {};
+    const agentId = logAgentId();
+    if (!agentId) {
+      toast("没有在线机器", "error");
+      return;
+    }
+    if (!state.logs.file) return;
+    const view = $("logFileView");
+    const limit = parseInt($("logPageSize").value, 10) || 500;
+    const tail = !!opts.tail;
+    const offset = tail ? 0 : Math.max(0, opts.offset || 0);
+    view.textContent = "加载中…";
+    try {
+      const data = await postJson("/api/logs/read", {
+        agent_id: agentId,
+        path: state.logs.file,
+        offset,
+        limit,
+        tail,
+      });
+      const result = data.result || {};
+      const lines = result.lines || [];
+      state.logs.agentId = agentId;
+      state.logs.size = result.size || 0;
+      state.logs.mtime = result.mtime || null;
+      state.logs.lineCount = lines.length;
+      state.logs.eof = !!result.eof;
+      state.logs.next = result.next;
+      state.logs.tail = tail;
+      state.logs.offset = result.offset || 0;
+      if (tail || opts.reset) {
+        state.logs.pageStarts = [result.offset || 0];
+        state.logs.pageIndex = 0;
+      }
+      view.textContent = lines.length ? lines.join("\n") : "（空文件）";
+      view.scrollTop = tail ? view.scrollHeight : 0;
+      renderLogPager();
+      markLogFileActive();
+    } catch (err) {
+      view.textContent = err.message;
+      toast(err.message, "error");
+    }
+  }
+
+  async function openLogFile(path) {
+    if (!logAgentId()) {
+      toast("没有在线机器", "error");
+      return;
+    }
+    state.logs.file = path;
+    state.logs.pageStarts = [0];
+    state.logs.pageIndex = 0;
+    state.logs.tail = false;
+    $("logFileTitle").textContent = logFileBase(path);
+    markLogFileActive();
+    await loadLogPage({ offset: 0, reset: true });
+  }
+
+  function logPageStep(delta) {
+    if (!state.logs.file || state.logs.tail) return;
+    if (delta > 0) {
+      if (state.logs.eof) return;
+      if (state.logs.pageIndex + 1 < state.logs.pageStarts.length) {
+        state.logs.pageIndex += 1;
+      } else {
+        state.logs.pageStarts = state.logs.pageStarts.slice(0, state.logs.pageIndex + 1);
+        state.logs.pageStarts.push(state.logs.next || 0);
+        state.logs.pageIndex += 1;
+      }
+    } else {
+      if (state.logs.pageIndex <= 0) return;
+      state.logs.pageIndex -= 1;
+    }
+    loadLogPage({ offset: state.logs.pageStarts[state.logs.pageIndex] || 0 });
+  }
+
+  async function refreshLogFilesAndPage() {
+    const agentId = logAgentId();
+    if (!agentId) {
+      toast("没有在线机器", "error");
+      return;
+    }
+    await loadLogFiles();
+    if (!state.logs.file || state.logs.agentId !== agentId) return;
+    if (state.logs.tail) await loadLogPage({ tail: true });
+    else await loadLogPage({ offset: state.logs.pageStarts[state.logs.pageIndex] || 0 });
+  }
+
   async function refreshDeployments() {
     const agentId = $("deployListAgent").value;
     if (!agentId) return;
@@ -1445,6 +1615,41 @@
     };
     $("refreshWorkers").onclick = refreshWorkers;
     $("refreshRuns").onclick = refreshRuns;
+
+    $("logDirBtn").onclick = () => loadLogFiles();
+    $("logRefreshBtn").onclick = refreshLogFilesAndPage;
+    $("logDirInput").onkeydown = (event) => {
+      if (event.key === "Enter") loadLogFiles();
+    };
+    $("logFileList").onclick = (event) => {
+      const node = event.target.closest("[data-log-name]");
+      if (!node) return;
+      if (node.dataset.logDir === "true") loadLogFiles(node.dataset.logName);
+      else openLogFile(node.dataset.logName);
+    };
+    $("logPrev").onclick = () => logPageStep(-1);
+    $("logNext").onclick = () => logPageStep(1);
+    $("logTail").onclick = () => {
+      if (state.logs.file) loadLogPage({ tail: true });
+    };
+    $("logPageSize").onchange = () => {
+      if (!state.logs.file) return;
+      state.logs.pageStarts = [0];
+      state.logs.pageIndex = 0;
+      state.logs.tail = false;
+      loadLogPage({ offset: 0, reset: true });
+    };
+    $("logAgent").onchange = () => {
+      state.logs.agentId = "";
+      state.logs.file = "";
+      state.logs.pageStarts = [];
+      state.logs.pageIndex = 0;
+      state.logs.tail = false;
+      $("logFileTitle").textContent = "日志内容";
+      $("logFileView").textContent = "选择左侧日志文件查看内容";
+      $("logPageInfo").textContent = "-";
+      if ($("logDirInput").value.trim()) loadLogFiles();
+    };
 
     $("themeBtn").onclick = () => {
       applyTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");

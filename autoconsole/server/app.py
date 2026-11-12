@@ -299,6 +299,56 @@ def create_app(config: ServerConfig) -> FastAPI:
         await session.send({"type": Message.TASK_CANCEL.value, "task_id": task_id})
         return {"ok": True}
 
+    async def call_agent_task(
+        agent_id: str,
+        kind: str,
+        params: dict[str, Any],
+        timeout: float = 30.0,
+    ) -> Any:
+        if not agent_id:
+            raise HTTPException(status_code=400, detail="agent_id is required")
+        try:
+            result = await registry.call_agent(agent_id, kind, params, timeout)
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except asyncio.TimeoutError as exc:
+            raise HTTPException(status_code=504, detail="agent response timeout") from exc
+        except ConnectionError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        if not isinstance(result, dict) or not result.get("ok"):
+            error = (result or {}).get("error") or {}
+            message = error.get("message") if isinstance(error, dict) else str(error)
+            raise HTTPException(status_code=400, detail=str(message or "agent request failed"))
+        return result.get("data")
+
+    @app.post("/api/logs/list", dependencies=[Depends(auth_dependency)])
+    async def list_logs(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+        data = await call_agent_task(
+            str(payload.get("agent_id") or ""),
+            "list_logs",
+            {"path": str(payload.get("path") or "")},
+        )
+        return {"ok": True, "result": data}
+
+    @app.post("/api/logs/read", dependencies=[Depends(auth_dependency)])
+    async def read_log(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+        try:
+            offset = max(0, int(payload.get("offset") or 0))
+            limit = max(1, min(int(payload.get("limit") or 500), 5000))
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail="invalid pagination") from exc
+        data = await call_agent_task(
+            str(payload.get("agent_id") or ""),
+            "read_log",
+            {
+                "path": str(payload.get("path") or ""),
+                "offset": offset,
+                "limit": limit,
+                "tail": bool(payload.get("tail")),
+            },
+        )
+        return {"ok": True, "result": data}
+
     @app.websocket("/ws/agent")
     async def agent_socket(websocket: WebSocket) -> None:
         token = websocket.query_params.get("token")

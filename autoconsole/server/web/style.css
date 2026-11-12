@@ -260,6 +260,25 @@ td button { padding: 3px 8px; font-size: 11px; margin-right: 4px; }
 
 .log-controls { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
 .log-controls select { width: auto; }
+.log-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.log-toolbar .hint { margin: 0; flex: 1 1 auto; }
+.log-toolbar select { width: auto; }
+.log-file-list {
+  max-height: 460px; overflow: auto;
+  border: 1px solid var(--line); border-radius: 8px; padding: 4px;
+  background: var(--input-bg);
+}
+.log-file {
+  display: flex; justify-content: space-between; align-items: center; gap: 10px;
+  padding: 6px 9px; border-radius: 6px; cursor: pointer; font-size: 12px;
+  white-space: nowrap; overflow: hidden;
+}
+.log-file:hover { background: var(--hover-bg); }
+.log-file.active { background: var(--accent-soft); color: var(--accent); }
+.log-file.dir { color: var(--accent); }
+.log-file .log-file-name { overflow: hidden; text-overflow: ellipsis; }
+.log-file .log-file-meta { color: var(--muted); font-size: 11px; flex: none; }
+.log-file-view { min-height: 460px; max-height: 640px; }
 .log {
   margin: 0; max-height: 460px; overflow: auto;
   border: 1px solid var(--line); border-radius: 8px; padding: 10px;

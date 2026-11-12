@@ -210,6 +210,7 @@ curl -X POST http://127.0.0.1:8787/api/tasks \
 
 - 每台机器的在线状态、Prefect 版本、work pool 列表。
 - worker 状态（来自 Prefect API）与 agent 本地托管的 worker 日志。
+- Worker 日志页：输入项目目录（如 `chuku/` 或 `chuku/logs/`），列出该机器 `Scripts/` 下的日志文件并分页查看，支持刷新与跳到最新。
 - deployment 列表、运行记录、单个任务的实时日志与结果。
 - 屏幕监看（见下一节）。
 
@@ -284,7 +285,7 @@ curl -H "Authorization: Bearer <token>" http://127.0.0.1:8787/api/tasks/<task_id
 
 ### Agent 任务类型
 
-文件类：`agent_info`、`sync_files`、`install_deps`、`list_projects`、`browse_files`、`read_file`、`write_file`、`delete_path`、`screenshot`
+文件类：`agent_info`、`sync_files`、`install_deps`、`list_projects`、`browse_files`、`read_file`、`write_file`、`delete_path`、`list_logs`、`read_log`、`screenshot`
 
 Prefect 类：`prefect_info`、`ensure_work_pool`、`start_worker`、`stop_worker`、`list_workers`、`deploy_flow`、`undeploy_flow`、`pause_deployment`、`resume_deployment`、`trigger_deployment`、`list_deployments`、`list_flow_runs`
 

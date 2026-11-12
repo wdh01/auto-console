@@ -51,6 +51,8 @@ TASK_KINDS: tuple[str, ...] = (
     "browse_files",
     "read_file",
     "write_file",
+    "list_logs",
+    "read_log",
     "delete_path",
     "ensure_work_pool",
     "start_worker",

@@ -136,6 +136,7 @@ class Registry:
         self.tasks: dict[str, TaskRecord] = {}
         self.artifacts: dict[str, dict[str, Any]] = {}
         self.screens: dict[str, set[Any]] = {}
+        self.requests: dict[str, tuple[str, asyncio.Future[dict[str, Any]]]] = {}
         self._screen_params: dict[str, dict[str, Any]] = {}
         self._screen_lock = asyncio.Lock()
         self._task_order: deque[str] = deque()
@@ -221,6 +222,48 @@ class Registry:
             if agent.name == name:
                 return agent
         return None
+
+    async def call_agent(
+        self,
+        agent_id: str,
+        kind: str,
+        params: dict[str, Any],
+        timeout: float = 30.0,
+    ) -> dict[str, Any]:
+        """Send a one-off task and wait for its result.
+
+        Log browsing uses this instead of saving a TaskRecord so paging through
+        a log does not flood the task history.
+        """
+        session = self.find_agent(agent_id)
+        if session is None or session.closed or session.connection is None:
+            raise LookupError("agent is offline")
+        request_id = uuid.uuid4().hex
+        future: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
+        self.requests[request_id] = (agent_id, future)
+        try:
+            sent = await session.send(
+                {
+                    "type": Message.TASK.value,
+                    "task_id": request_id,
+                    "kind": kind,
+                    "params": params,
+                }
+            )
+            if not sent:
+                raise LookupError("agent is offline")
+            return await asyncio.wait_for(future, timeout)
+        finally:
+            self.requests.pop(request_id, None)
+
+    def resolve_request(self, task_id: str, result: dict[str, Any]) -> bool:
+        entry = self.requests.pop(task_id, None)
+        if entry is None:
+            return False
+        _agent_id, future = entry
+        if not future.done():
+            future.set_result(result)
+        return True
 
     async def screen_watch(
         self, websocket: Any, agent_id: str, params: dict[str, Any]
@@ -350,4 +393,10 @@ class Registry:
                 task.error = {"kind": "disconnected", "message": "agent disconnected"}
                 task.finished_at = iso_now()
                 await self.notify_task(task)
+        for request_id, (owner, future) in list(self.requests.items()):
+            if owner != session.id:
+                continue
+            self.requests.pop(request_id, None)
+            if not future.done():
+                future.set_exception(ConnectionError("agent disconnected"))
         await self.notify_agents()

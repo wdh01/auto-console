@@ -335,7 +335,11 @@ class AgentClient:
             detail = traceback.format_exc(limit=8)
             result = fail(f"{type(exc).__name__}: {exc}", kind=type(exc).__name__, detail=detail)
             self._send_log(task_id, detail.strip(), "error")
-            if self.config.screenshot_on_error and kind != "screenshot":
+            if self.config.screenshot_on_error and kind not in (
+                "screenshot",
+                "list_logs",
+                "read_log",
+            ):
                 screenshot = await self._failure_screenshot(task_id)
                 if screenshot:
                     result["error"]["screenshot"] = screenshot

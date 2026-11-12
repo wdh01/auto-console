@@ -84,6 +84,8 @@ class AgentConnection:
         task_id = str(message.get("task_id", ""))
         self.session.pending.pop(task_id, None)
         self._running.discard(task_id)
+        if self.registry.resolve_request(task_id, message.get("result") or {}):
+            return
         task = self.registry.tasks.get(task_id)
         if task is None:
             return

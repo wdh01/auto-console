@@ -61,6 +61,7 @@
       <button class="tab" data-tab="screen">屏幕监看</button>
       <button class="tab" data-tab="deploy">部署 / 触发</button>
       <button class="tab" data-tab="workers">Worker 进程</button>
+      <button class="tab" data-tab="logs">Worker 日志</button>
       <button class="tab" data-tab="runs">运行记录</button>
       <button class="tab" data-tab="tasks">任务与日志</button>
     </nav>
@@ -237,6 +238,45 @@
             <button class="ghost" id="refreshWorkers">刷新</button>
           </div>
           <div id="workerStatus" class="status-list"></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel" id="tab-logs">
+      <div class="card">
+        <div class="row">
+          <div class="field"><label for="logAgent">Worker 机器</label><select id="logAgent"></select></div>
+          <div class="field" style="flex:2 1 320px"><label for="logDirInput">日志目录</label>
+            <input id="logDirInput" placeholder="例如 chuku/ 或 chuku/logs/" />
+          </div>
+          <button class="primary" id="logDirBtn">确定</button>
+          <button class="ghost" id="logRefreshBtn">刷新</button>
+        </div>
+        <p class="hint" id="logDirHint">日志一般位于 Scripts/项目文件夹/log 或 Scripts/项目文件夹/logs。输入项目名即可，会自动补全 log(s) 子目录。</p>
+      </div>
+
+      <div class="grid-2 wide-left">
+        <div class="card">
+          <h3>日志文件</h3>
+          <div class="log-file-list" id="logFileList">
+            <div class="muted">输入目录后点击确定</div>
+          </div>
+        </div>
+        <div class="card">
+          <h3 id="logFileTitle">日志内容</h3>
+          <div class="log-toolbar">
+            <span class="hint" id="logPageInfo">-</span>
+            <select id="logPageSize" title="每页行数">
+              <option value="200">200 行/页</option>
+              <option value="500" selected>500 行/页</option>
+              <option value="1000">1000 行/页</option>
+              <option value="2000">2000 行/页</option>
+            </select>
+            <button class="ghost small" id="logPrev">上一页</button>
+            <button class="ghost small" id="logNext">下一页</button>
+            <button class="ghost small" id="logTail">跳到最新</button>
+          </div>
+          <pre class="log log-file-view" id="logFileView">选择左侧日志文件查看内容</pre>
         </div>
       </div>
     </section>

@@ -17,6 +17,7 @@ from ..fsutil import (
     dir_entry,
     iso_now,
     manifest_from_dir,
+    normalize_rel,
     read_text_file,
     safe_join,
     sync_files_from_zip,
@@ -64,6 +65,8 @@ class TaskHandlers:
             "browse_files": self.browse_files,
             "read_file": self.read_file,
             "write_file": self.write_file,
+            "list_logs": self.list_logs,
+            "read_log": self.read_log,
             "delete_path": self.delete_path,
             "ensure_work_pool": self.ensure_work_pool,
             "start_worker": self.start_worker,
@@ -453,6 +456,116 @@ class TaskHandlers:
         result["absolute"] = str(target)
         return result
 
+    @staticmethod
+    def _existing_dir(path: Path) -> Path | None:
+        """Return ``path`` if it is a directory, matching case on Linux too."""
+        if path.is_dir():
+            return path
+        parent = path.parent
+        wanted = path.name.lower()
+        if not parent.is_dir():
+            return None
+        try:
+            children = list(parent.iterdir())
+        except OSError:
+            return None
+        for child in children:
+            if child.name.lower() == wanted and child.is_dir():
+                return child
+        return None
+
+    def resolve_log_dir(self, raw: str) -> Path:
+        """Turn ``chuku/``, ``chuku/logs/`` or an absolute path into a dir.
+
+        Project folders keep their logs in ``log`` or ``logs``. When the user
+        gives the project name we prefer that sub-folder, but an explicit path
+        that already points at a directory still works.
+        """
+        work_dir = self.config.work_dir.resolve()
+        text = str(raw or "").strip().strip('"').strip("'").replace("\\", "/")
+        if text:
+            candidate = Path(text).expanduser()
+            if candidate.is_absolute():
+                try:
+                    rel = candidate.resolve().relative_to(work_dir).as_posix()
+                except ValueError as exc:
+                    raise ValueError(f"目录不在工作目录内: {text}") from exc
+            else:
+                rel = normalize_rel(text)
+        else:
+            rel = ""
+        head, sep, rest = rel.partition("/")
+        if sep and head.lower() == work_dir.name.lower():
+            rel = rest
+        elif not sep and rel.lower() == work_dir.name.lower():
+            rel = ""
+        base = safe_join(work_dir, rel)
+        names = ("logs", "log")
+        candidates: list[Path] = []
+        if rel and base.name.lower() in names:
+            candidates.append(base)
+        else:
+            candidates.extend(base / name for name in names)
+            if rel:
+                candidates.append(base)
+        for candidate in candidates:
+            found = self._existing_dir(candidate)
+            if found is not None:
+                return found
+        tried = ", ".join(str(item) for item in candidates)
+        raise FileNotFoundError(f"日志目录不存在: {text or '.'}（已尝试 {tried}）")
+
+    def _rel_to_work(self, path: Path) -> str:
+        try:
+            return path.resolve().relative_to(self.config.work_dir.resolve()).as_posix()
+        except ValueError:
+            return str(path)
+
+    async def list_logs(self, ctx: TaskContext) -> dict[str, Any]:
+        target = self.resolve_log_dir(str(ctx.param("path") or ""))
+        entries: list[dict[str, Any]] = []
+        try:
+            children = list(target.iterdir())
+        except OSError as exc:
+            raise RuntimeError(f"无法读取目录 {target}: {exc}") from exc
+        for child in children:
+            try:
+                stat = child.stat()
+                is_dir = child.is_dir()
+            except OSError:
+                continue
+            entries.append(
+                {
+                    "name": child.name,
+                    "is_dir": is_dir,
+                    "size": 0 if is_dir else stat.st_size,
+                    "mtime": int(stat.st_mtime),
+                }
+            )
+        entries.sort(key=lambda item: (not item["is_dir"], -item["mtime"], item["name"].lower()))
+        ctx.log(f"listed {len(entries)} entries in {target}", "info")
+        return {
+            "path": self._rel_to_work(target),
+            "absolute": str(target),
+            "entries": entries,
+        }
+
+    async def read_log(self, ctx: TaskContext) -> dict[str, Any]:
+        rel = str(ctx.param("path") or "")
+        target = self.path_of(rel, must_exist=True)
+        if not target.is_file():
+            raise IsADirectoryError(f"not a file: {rel}")
+        try:
+            limit = max(1, min(int(ctx.param("limit") or 500), 5000))
+            offset = max(0, int(ctx.param("offset") or 0))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("invalid log pagination parameters") from exc
+        tail = bool(ctx.param("tail"))
+        page = await asyncio.to_thread(_read_log_page, target, offset, limit, tail)
+        page["path"] = rel
+        page["absolute"] = str(target)
+        return page
+
     async def write_file(self, ctx: TaskContext) -> dict[str, Any]:
         rel = str(ctx.param("path") or "")
         content = str(ctx.param("content") or "")
@@ -667,3 +780,62 @@ def _deps_fingerprint(
     digest.update(b"\0extra\0" + extra_args.encode("utf-8"))
     digest.update(b"\0python\0" + ".".join(str(v) for v in sys.version_info[:3]).encode())
     return digest.hexdigest()
+
+
+LOG_PAGE_MAX_BYTES = 4 * 1024 * 1024
+
+
+def _decode_log_line(raw: bytes) -> str:
+    raw = raw.rstrip(b"\r\n")
+    for encoding in ("utf-8", "gbk"):
+        try:
+            return raw.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("utf-8", errors="replace")
+
+
+def _read_log_page(path: Path, offset: int, limit: int, tail: bool) -> dict[str, Any]:
+    """Read a byte-range page of a log without loading the whole file."""
+    stat = path.stat()
+    size = stat.st_size
+    offset = max(0, min(int(offset or 0), size))
+    with open(path, "rb") as fh:
+        if tail:
+            start = max(0, size - LOG_PAGE_MAX_BYTES)
+            at_boundary = True
+            if start > 0:
+                fh.seek(start - 1)
+                at_boundary = fh.read(1) == b"\n"
+            fh.seek(start)
+            data = fh.read()
+            raw_lines = data.splitlines(keepends=True)
+            if not at_boundary and raw_lines:
+                raw_lines = raw_lines[1:]
+            if len(raw_lines) > limit:
+                raw_lines = raw_lines[-limit:]
+            used = b"".join(raw_lines)
+            page_offset = size - len(used)
+            next_offset = size
+        else:
+            fh.seek(offset)
+            raw_lines = []
+            consumed = 0
+            while len(raw_lines) < limit and consumed < LOG_PAGE_MAX_BYTES:
+                line = fh.readline()
+                if not line:
+                    break
+                raw_lines.append(line)
+                consumed += len(line)
+            page_offset = offset
+            next_offset = offset + consumed
+    return {
+        "size": size,
+        "mtime": int(stat.st_mtime),
+        "offset": page_offset,
+        "next": next_offset,
+        "eof": next_offset >= size,
+        "tail": tail,
+        "line_count": len(raw_lines),
+        "lines": [_decode_log_line(line) for line in raw_lines],
+    }

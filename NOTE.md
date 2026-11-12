@@ -9,6 +9,8 @@
 [ ] 失败、完成回调，可填飞书webhook。
 [x] 启动远程监控，不可操作，防止误触。
 [x] 改为postgresql
+
+[x]增加指定路径日志文件读取（读写是否可以同时运行）
 1、D:\Code\AutoConsole\runtime\python\python.exe -m pip install "prefect[postgresql]"
 2、用pgadmin创建数据库prefect
 3、D:\Code\AutoConsole\runtime\python\python.exe -m prefect config set PREFECT_SERVER_DATABASE_CONNECTION_URL="postgresql+asyncpg://postgres:654321@localhost:5432/prefect"
