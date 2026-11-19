@@ -173,8 +173,8 @@
             <div class="field"><label for="deployProject">项目目录</label><input id="deployProject" placeholder="例如 default" value="" /></div>
           </div>
           <div class="row">
-            <div class="field"><label for="deployEntrypoint">入口</label><input id="deployEntrypoint" placeholder="例如 flow.py:etl_flow" /></div>
-            <div class="field"><label for="deployFlowName">flow 名</label><input id="deployFlowName" placeholder="留空自动取入口函数名" /></div>
+            <div class="field"><label for="deployEntrypoint">入口</label><input id="deployEntrypoint" placeholder="例如 flow.py:etl_flow" value="pf_main.py:run" /></div>
+            <div class="field"><label for="deployFlowName">flow 名</label><input id="deployFlowName" placeholder="留空自动读取 @flow 名称，失败回退入口函数名" /></div>
           </div>
           <div class="row">
             <div class="field"><label for="deployName">deployment 名</label><input id="deployName" placeholder="默认 default" value="default" /></div>

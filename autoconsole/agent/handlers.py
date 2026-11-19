@@ -27,6 +27,39 @@ from ..protocol import TaskCancelled
 from .prefect_ops import PrefectOps
 from .screen import ScreenUnavailable, capture_jpeg, save_jpeg
 
+# Entrypoint loads run in their own process so importing a flow module cannot
+# pollute (or crash) the long-lived agent process.
+_FLOW_NAME_MARKER = "__AUTOCONSOLE_FLOW_NAME__:"
+_LOAD_FLOW_NAME_TIMEOUT = 60
+_LOAD_FLOW_NAME_SCRIPT = """
+import json
+import sys
+
+from prefect.flows import load_flow_from_entrypoint
+
+load_error = None
+try:
+    flow = load_flow_from_entrypoint(sys.argv[1], use_placeholder_flow=False)
+except TypeError:
+    # Prefect 2.x does not accept use_placeholder_flow
+    flow = load_flow_from_entrypoint(sys.argv[1])
+except Exception as exc:
+    # Missing project dependencies: keep the real import error, but still try to
+    # statically read the decorator name so the deployment gets the right flow.
+    load_error = f"{type(exc).__name__}: {exc}"
+    flow = None
+    try:
+        from prefect.flows import safe_load_flow_from_entrypoint
+
+        flow = safe_load_flow_from_entrypoint(sys.argv[1])
+    except Exception:
+        flow = None
+    if flow is None:
+        raise
+
+print(sys.argv[2] + json.dumps({"name": flow.name, "warning": load_error}))
+"""
+
 
 class TaskContext:
     def __init__(
@@ -647,8 +680,33 @@ class TaskHandlers:
             )
         flow_name = str(spec.get("flow_name") or "")
         deployment_name = str(spec.get("deployment_name") or "")
-        if not flow_name:
-            flow_name = entrypoint.rsplit(":", 1)[-1] or project_path.name
+        flow_name_source = "spec"
+        flow_name_warning: str | None = None
+        if flow_name:
+            ctx.log(f"flow name from spec: {flow_name!r}", "info")
+        else:
+            fallback = entrypoint.rsplit(":", 1)[-1] or project_path.name
+            flow_name, import_error = await self._load_flow_name(
+                ctx, project_path, entrypoint
+            )
+            if flow_name:
+                flow_name_source = "decorator"
+                ctx.log(f"flow name from @flow decorator: {flow_name!r}", "info")
+                if import_error:
+                    flow_name_warning = (
+                        f"{entrypoint} 无法完整导入，已改用 AST 静态解析 @flow 名称："
+                        f"{import_error}。部署后运行前请先执行 install_deps。"
+                    )
+                    ctx.log(flow_name_warning, "warn")
+            else:
+                flow_name = fallback
+                flow_name_source = "entrypoint"
+                flow_name_warning = (
+                    f"无法从 {entrypoint} 读取 @flow 名称，已回退为入口函数名 "
+                    f"{fallback!r}。先执行 install_deps 安装项目依赖，或在「flow 名」"
+                    f"里手动填写。导入错误：{import_error}"
+                )
+                ctx.log(flow_name_warning, "warn")
         if not deployment_name:
             deployment_name = "default"
         parameters = dict(spec.get("parameters") or {})
@@ -683,7 +741,83 @@ class TaskHandlers:
             "info",
         )
         result["project"] = work_dir_rel
+        result["flow_name"] = full_spec["flow_name"]
+        result["flow_name_source"] = flow_name_source
+        if flow_name_warning:
+            result["flow_name_warning"] = flow_name_warning
         return result
+
+    async def _load_flow_name(
+        self, ctx: TaskContext, project_path: Path, entrypoint: str
+    ) -> tuple[str | None, str | None]:
+        """Import the entrypoint in a subprocess and read back the @flow name.
+
+        Deployments are created through the Prefect API, which never executes the
+        flow module, so the decorator name would otherwise be lost. Returns
+        (name, error): error is the import error when the module could not be
+        imported (the name may still come from AST parsing), or the reason the
+        name could not be read at all.
+        """
+        interpreter = venv_python_path(project_path) or Path(sys.executable)
+        ctx.log(
+            f"loading {entrypoint} with {interpreter} to read @flow name", "info"
+        )
+        env = {
+            **os.environ,
+            "PYTHONUTF8": "1",
+            "PYTHONIOENCODING": "utf-8",
+        }
+        # A worker may run the deploy task while another deployment is executing.
+        env.pop("PREFECT__FLOW_RUN_ID", None)
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                str(interpreter),
+                "-c",
+                _LOAD_FLOW_NAME_SCRIPT,
+                entrypoint,
+                _FLOW_NAME_MARKER,
+                cwd=str(project_path),
+                env=env,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+        except OSError as exc:
+            return None, f"启动解释器失败：{exc}"
+
+        try:
+            stdout, stderr = await asyncio.wait_for(
+                proc.communicate(), timeout=_LOAD_FLOW_NAME_TIMEOUT
+            )
+        except asyncio.TimeoutError:
+            if proc.returncode is None:
+                with contextlib.suppress(OSError):
+                    proc.kill()
+                with contextlib.suppress(Exception):
+                    await proc.wait()
+            return None, f"加载超时（{_LOAD_FLOW_NAME_TIMEOUT}s）"
+        except BaseException:
+            if proc.returncode is None:
+                with contextlib.suppress(OSError):
+                    proc.kill()
+                with contextlib.suppress(Exception):
+                    await proc.wait()
+            raise
+
+        for line in stdout.decode("utf-8", errors="replace").splitlines():
+            if not line.startswith(_FLOW_NAME_MARKER):
+                continue
+            import json
+
+            try:
+                payload = json.loads(line[len(_FLOW_NAME_MARKER) :])
+            except ValueError as exc:
+                return None, f"无法解析读取结果：{exc}"
+            name = str(payload.get("name") or "").strip()
+            warning = str(payload.get("warning") or "").strip() or None
+            if name:
+                return name, warning
+            return None, warning or "入口里的 flow 没有名称"
+        return None, _flow_name_error(stdout, stderr)
 
     async def undeploy_flow(self, ctx: TaskContext) -> dict[str, Any]:
         return await self._prefect_call(
@@ -736,6 +870,20 @@ class TaskHandlers:
         return await loop.run_in_executor(
             None, lambda: self.prefect.call(name, *args, timeout=timeout)
         )
+
+
+def _flow_name_error(stdout: bytes, stderr: bytes) -> str:
+    """Short, log-friendly reason for why loading the entrypoint failed."""
+    text = stderr.decode("utf-8", errors="replace").strip()
+    if not text:
+        text = stdout.decode("utf-8", errors="replace").strip()
+    lines = [line.rstrip() for line in text.splitlines() if line.strip()]
+    if not lines:
+        return "子进程没有任何输出"
+    detail = "\n".join(lines[-15:])
+    if len(detail) > 2000:
+        detail = "…" + detail[-2000:]
+    return detail
 
 
 def _ensure_pip_index(venv_dir: Path, index_url: str) -> str | None:

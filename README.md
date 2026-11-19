@@ -242,7 +242,7 @@ GUI 的部署表单对应 `deploy_flow` 任务的 spec：
 
 | 字段 | 必填 | 说明 |
 | --- | --- | --- |
-| `flow_name` | 是 | flow 名称，不存在会自动注册 |
+| `flow_name` | 否 | flow 名称，不存在会自动注册；留空时先用入口文件所在项目的 `.venv` 加载入口函数，读取 `@flow(name=...)`，导入失败会回退为入口函数名并在任务日志里给出导入错误 |
 | `deployment_name` | 是 | deployment 名称，最终标识为 `flow/deployment` |
 | `entrypoint` | 是 | 例如 `flow.py:hello` |
 | `work_pool` | 否 | 默认取 `agent.conf` 的 `work_pool` |
@@ -252,6 +252,8 @@ GUI 的部署表单对应 `deploy_flow` 任务的 spec：
 | `parameters` | 否 | 默认参数 |
 | `schedules` | 否 | cron 字符串数组 |
 | `job_variables` | 否 | 追加到 `working_dir` 之外的 job 变量 |
+
+> `flow_name` 留空时，部署会在项目 `.venv` 的子进程里 import 入口文件来读取 `@flow` 名称，文件顶层代码会被执行一次（与 `prefect deploy` 一致）。导入失败时先用 AST 静态解析出 decorator 名继续部署，并在任务日志里给出导入错误；静态解析也失败才回退为入口函数名。
 
 ---
 
@@ -360,6 +362,7 @@ AutoConsole.bat info            :: 确认新版本
 | 双击 bat 提示找不到 `runtime\python\python.exe` | 拷贝时漏了 `runtime\` 文件夹，必须整个目录一起拷 |
 | GUI 里看不到机器 | agent 的 `server` 是否可达；token 是否一致；两边防火墙 |
 | `prefect_info` 失败 | 该机器能否 import `prefect`、`prefect_api_url` 是否正确 |
+| Prefect 启动报 `Can't locate revision identified by '...'` | 数据库被更高版本的 Prefect 迁移过（例如用系统 Python 的 Prefect 对同一个库执行过 `prefect server start`），而 `runtime` 里的 Prefect 版本较旧。用与数据库同版本的 Prefect 启动服务，或升级 `runtime` 的 Prefect 后再跑 `tools/patch_prefect_runtime.py`；不要把不同版本的 Prefect server 指向同一个数据库 |
 | 部署成功但 flow 报找不到模块 | 确认 entrypoint 形如 `flow.py:flow_name`，且 `work_dir` 指向同步后的目录 |
 | flow 报 `ModuleNotFoundError`（脚本用了第三方库） | 项目里放 `requirements.txt` 并执行 `install_deps`（GUI 部署默认勾选），确认部署后 `job_variables.command` 指向 `.venv` |
 | worker 状态 `NotReady` | worker 正在注册或 Prefect API 不可达，看 agent 日志 |
