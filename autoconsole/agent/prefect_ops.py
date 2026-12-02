@@ -2,7 +2,11 @@
 
 import asyncio
 import contextlib
+import json
+import os
 import shlex
+import subprocess
+import sys
 import threading
 from pathlib import Path
 from typing import Any, Callable
@@ -15,6 +19,30 @@ WORKER_CLASSES: dict[str, str] = {
     "docker": "prefect.workers.docker:DockerWorker",
     "kubernetes": "prefect.workers.kubernetes:KubernetesWorker",
 }
+
+# Prefect 只在使用 prefect deploy / flow.deploy() 时才会把 flow 函数签名写进
+# deployment；直接走 REST API 建 deployment 时 schema 默认为空。这里在部署前
+# 用项目自己的解释器导入 flow，读取参数 schema，再随 deployment 一起提交。
+FLOW_SCHEMA_SCRIPT = """
+import importlib
+import json
+import sys
+
+entrypoint = sys.argv[1]
+module_part, _, attr = entrypoint.partition(":")
+if not attr:
+    raise SystemExit("entrypoint must be like module.py:flow_name")
+if module_part.endswith(".py"):
+    module_part = module_part[:-3]
+module_name = module_part.replace("\\\\", ".").replace("/", ".")
+module = importlib.import_module(module_name)
+flow = getattr(module, attr)
+schema = flow.parameters
+if hasattr(schema, "model_dump"):
+    schema = schema.model_dump(mode="json")
+sys.stdout.write("__PREFECT_SCHEMA__" + json.dumps(schema, ensure_ascii=False))
+"""
+SCHEMA_MARKER = "__PREFECT_SCHEMA__"
 
 
 class PrefectUnavailable(RuntimeError):
@@ -355,6 +383,74 @@ class PrefectOps:
             "checked_at": iso_now(),
         }
 
+    def _project_python(
+        self,
+        work_dir: Path,
+        explicit_command: str,
+        venv_python: Path | None,
+    ) -> str:
+        if venv_python is not None and Path(venv_python).is_file():
+            return str(venv_python)
+        if explicit_command:
+            try:
+                parts = shlex.split(explicit_command)
+            except ValueError:
+                parts = []
+            if parts:
+                candidate = Path(parts[0].strip("'\""))
+                if candidate.is_file() and "python" in candidate.name.lower():
+                    return str(candidate)
+        return sys.executable
+
+    def _extract_parameter_schema(
+        self,
+        entrypoint: str,
+        work_dir: Path,
+        explicit_command: str,
+        venv_python: Path | None,
+    ) -> dict[str, Any] | None:
+        """在项目环境里导入 flow，读取参数 schema；失败时返回 None，保留原配置。"""
+        python = self._project_python(work_dir, explicit_command, venv_python)
+        env = os.environ.copy()
+        env.setdefault("PREFECT_LOGGING_LEVEL", "ERROR")
+        try:
+            completed = subprocess.run(
+                [python, "-c", FLOW_SCHEMA_SCRIPT, entrypoint],
+                cwd=str(work_dir),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=120,
+                env=env,
+            )
+        except Exception as exc:  # noqa: BLE001
+            self._emit("warn", f"无法读取 '{entrypoint}' 的参数定义：{exc!r}")
+            return None
+
+        stdout = completed.stdout or ""
+        index = stdout.find(SCHEMA_MARKER)
+        if completed.returncode != 0 or index < 0:
+            output = ((completed.stderr or "") or stdout).strip().splitlines()
+            detail = " | ".join(output[-4:]) if output else f"exit code {completed.returncode}"
+            self._emit("warn", f"无法读取 '{entrypoint}' 的参数定义：{detail}")
+            return None
+
+        try:
+            schema = json.loads(stdout[index + len(SCHEMA_MARKER):])
+        except ValueError as exc:
+            self._emit("warn", f"'{entrypoint}' 的参数定义不是有效 JSON：{exc!r}")
+            return None
+        if not isinstance(schema, dict):
+            return None
+
+        names = list((schema.get("properties") or {}).keys())
+        self._emit(
+            "info",
+            f"flow '{entrypoint}' 参数：{', '.join(names) if names else '无'}",
+        )
+        return schema
+
     async def _a_deploy_flow(self, spec: dict[str, Any]) -> dict[str, Any]:
         from prefect.client.orchestration import get_client
         from prefect.client.schemas.actions import (
@@ -403,6 +499,14 @@ class PrefectOps:
             }
         ]
 
+        parameter_schema = await asyncio.to_thread(
+            self._extract_parameter_schema,
+            entrypoint,
+            work_dir,
+            explicit_command,
+            venv_python,
+        )
+
         async with get_client() as client:
             try:
                 await client.read_work_pool(work_pool)
@@ -427,37 +531,42 @@ class PrefectOps:
             try:
                 existing = await client.read_deployment_by_name(full_name)
                 deployment_id = existing.id
-                update = DeploymentUpdate(
-                    work_pool_name=work_pool,
-                    entrypoint=entrypoint,
-                    path="",
-                    parameters=parameters,
-                    tags=tags,
-                    paused=paused,
-                    schedules=schedules,
-                    job_variables=job_variables,
-                    pull_steps=pull_steps,
-                    description=str(spec.get("description") or ""),
-                )
-                await client.update_deployment(deployment_id, update)
+                update_kwargs: dict[str, Any] = {
+                    "work_pool_name": work_pool,
+                    "entrypoint": entrypoint,
+                    "path": "",
+                    "parameters": parameters,
+                    "tags": tags,
+                    "paused": paused,
+                    "schedules": schedules,
+                    "job_variables": job_variables,
+                    "pull_steps": pull_steps,
+                    "description": str(spec.get("description") or ""),
+                }
+                if parameter_schema is not None:
+                    update_kwargs["parameter_openapi_schema"] = parameter_schema
+                await client.update_deployment(deployment_id, DeploymentUpdate(**update_kwargs))
             except Exception as exc:
                 if not is_not_found(exc):
                     raise
                 created = True
-                deployment_id = await client.create_deployment(
-                    flow_id=flow_id,
-                    name=deployment_name,
-                    work_pool_name=work_pool,
-                    entrypoint=entrypoint,
-                    path="",
-                    parameters=parameters,
-                    tags=tags,
-                    paused=paused,
-                    schedules=schedules,
-                    job_variables=job_variables,
-                    pull_steps=pull_steps,
-                    description=str(spec.get("description") or ""),
-                )
+                create_kwargs: dict[str, Any] = {
+                    "flow_id": flow_id,
+                    "name": deployment_name,
+                    "work_pool_name": work_pool,
+                    "entrypoint": entrypoint,
+                    "path": "",
+                    "parameters": parameters,
+                    "tags": tags,
+                    "paused": paused,
+                    "schedules": schedules,
+                    "job_variables": job_variables,
+                    "pull_steps": pull_steps,
+                    "description": str(spec.get("description") or ""),
+                }
+                if parameter_schema is not None:
+                    create_kwargs["parameter_openapi_schema"] = parameter_schema
+                deployment_id = await client.create_deployment(**create_kwargs)
             deployment = await client.read_deployment(deployment_id)
 
         self._emit(
@@ -482,6 +591,7 @@ class PrefectOps:
             "pull_steps": deployment.pull_steps,
             "working_dir": str(work_dir),
             "venv_python": str(venv_python) if venv_python else None,
+            "parameter_schema": parameter_schema,
             "created": created,
         }
 
