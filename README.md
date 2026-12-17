@@ -9,9 +9,18 @@ AutoConsole 是一个图形化控制台，用来把「部署 flow / 启动 Prefe
 
 ---
 
-## 1. 直接启动，不用安装
+## 1. 一键准备环境
 
-项目自带一份完整的 Python 3.14 + Prefect 3.8 运行环境（`runtime\`，约 160 MB）。
+可以用项目自带的脚本一键准备 Python + Prefect 环境（需要本机已安装 Python 3.10+）：
+
+```bat
+setup_env.bat            :: 创建 .venv 并安装 Prefect + 项目依赖
+setup_env.bat runtime    :: 在上面基础上继续打包 runtime\python（推荐，打包后可直接双击 AutoConsole.bat）
+```
+
+- 默认模式会在项目根目录创建 `.venv`，并安装 `prefect` 和项目依赖（使用清华 PyPI 镜像）。
+- `runtime` 模式会调用 `tools\build_runtime.py --clean` 生成 `runtime\python`，生成后即可按上面的方式双击 `AutoConsole.bat` 启动。
+- 如果本机没有 Python，请先安装 Python 3.10+（建议 3.12/3.14），并勾选 “Add python.exe to PATH”。
 
 **把整个文件夹拷到任意 Windows 机器，双击即可，不需要装 Python，也不需要装 Prefect。**
 
@@ -67,19 +76,6 @@ AutoConsole.bat serve
 pip install -e .
 ```
 
-### 没有 `runtime\` 时一键准备环境
-
-如果拿到的代码里没有 `runtime\`（或 `AutoConsole.bat` 提示找不到 `runtime\python\python.exe`），可以用项目自带的脚本一键准备 Python + Prefect 环境（需要本机已安装 Python 3.10+）：
-
-```bat
-setup_env.bat            :: 创建 .venv 并安装 Prefect + 项目依赖
-setup_env.bat runtime    :: 在上面基础上继续打包 runtime\python（推荐，打包后可直接双击 AutoConsole.bat）
-```
-
-- 默认模式会在项目根目录创建 `.venv`，并安装 `prefect` 和项目依赖（使用清华 PyPI 镜像）。
-- `runtime` 模式会调用 `tools\build_runtime.py --clean` 生成 `runtime\python`，生成后即可按上面的方式双击 `AutoConsole.bat` 启动。
-- 如果本机没有 Python，请先安装 Python 3.10+（建议 3.12/3.14），并勾选 “Add python.exe to PATH”。
-
 ---
 
 ## 2. 控制端和 Worker 端怎么配合
@@ -112,24 +108,24 @@ Agent 启动后，GUI 的机器列表里就会出现这台机器。agent 会自�
 
 `agent.conf` 支持的键：
 
-| 键 | 对应参数 |
-| --- | --- |
-| `server` | `--server` |
-| `token` | `--token` |
-| `name` | `--name` |
-| `work_dir` | `--work-dir` |
-| `pip_index_url` | `--pip-index-url`（install_deps 默认 pip 源，默认清华镜像 `https://mirrors.tuna.tsinghua.edu.cn/pypi/web/simple`） |
-| `prefect_api_url` | `--prefect-api-url` |
-| `prefect_api_key` | `--prefect-api-key` |
-| `prefect_profile` | `--prefect-profile` |
-| `work_pool` | `--work-pool` |
-| `worker_type` | `--worker-type` |
-| `worker_limit` | `--worker-limit` |
-| `screen_enabled` | `--screen / --no-screen`（默认开） |
-| `screen_fps` | 默认 2，范围 0.5–10 |
-| `screen_quality` | 默认 55，范围 25–90 |
-| `screen_max_width` | 默认 1280，范围 320–1920 |
-| `screenshot_on_error` | 任务失败时自动截图，默认开 |
+| 键                    | 对应参数                                                                                                           |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `server`              | `--server`                                                                                                         |
+| `token`               | `--token`                                                                                                          |
+| `name`                | `--name`                                                                                                           |
+| `work_dir`            | `--work-dir`                                                                                                       |
+| `pip_index_url`       | `--pip-index-url`（install_deps 默认 pip 源，默认清华镜像 `https://mirrors.tuna.tsinghua.edu.cn/pypi/web/simple`） |
+| `prefect_api_url`     | `--prefect-api-url`                                                                                                |
+| `prefect_api_key`     | `--prefect-api-key`                                                                                                |
+| `prefect_profile`     | `--prefect-profile`                                                                                                |
+| `work_pool`           | `--work-pool`                                                                                                      |
+| `worker_type`         | `--worker-type`                                                                                                    |
+| `worker_limit`        | `--worker-limit`                                                                                                   |
+| `screen_enabled`      | `--screen / --no-screen`（默认开）                                                                                 |
+| `screen_fps`          | 默认 2，范围 0.5–10                                                                                                |
+| `screen_quality`      | 默认 55，范围 25–90                                                                                                |
+| `screen_max_width`    | 默认 1280，范围 320–1920                                                                                           |
+| `screenshot_on_error` | 任务失败时自动截图，默认开                                                                                         |
 
 ---
 
@@ -204,15 +200,15 @@ curl -X POST http://127.0.0.1:8787/api/tasks \
 
 `install_deps` 的参数：
 
-| 参数 | 默认 | 说明 |
-| --- | --- | --- |
-| `project` | `default` | 项目目录 |
-| `requirements` | `requirements.txt` | 相对项目目录的依赖文件 |
-| `packages` | 空 | 额外指定包（如 `["pandas>=2"]`），可不带 requirements 文件 |
-| `index_url` | `agent.conf` 的 `pip_index_url`（默认清华镜像） | 覆盖 pip 源 |
-| `extra_args` | 空 | 追加给 pip 的参数，如 `--find-links D:\wheels` |
-| `recreate` | `false` | 删掉 `.venv` 重建 |
-| `required` | `false` | 找不到依赖文件时报错而不是跳过 |
+| 参数           | 默认                                            | 说明                                                       |
+| -------------- | ----------------------------------------------- | ---------------------------------------------------------- |
+| `project`      | `default`                                       | 项目目录                                                   |
+| `requirements` | `requirements.txt`                              | 相对项目目录的依赖文件                                     |
+| `packages`     | 空                                              | 额外指定包（如 `["pandas>=2"]`），可不带 requirements 文件 |
+| `index_url`    | `agent.conf` 的 `pip_index_url`（默认清华镜像） | 覆盖 pip 源                                                |
+| `extra_args`   | 空                                              | 追加给 pip 的参数，如 `--find-links D:\wheels`             |
+| `recreate`     | `false`                                         | 删掉 `.venv` 重建                                          |
+| `required`     | `false`                                         | 找不到依赖文件时报错而不是跳过                             |
 
 约束：
 
@@ -254,18 +250,18 @@ GUI 的「屏幕监看」页可以同时看多台机器，用来确认自动化�
 
 GUI 的部署表单对应 `deploy_flow` 任务的 spec：
 
-| 字段 | 必填 | 说明 |
-| --- | --- | --- |
-| `flow_name` | 否 | flow 名称，不存在会自动注册；留空时先用入口文件所在项目的 `.venv` 加载入口函数，读取 `@flow(name=...)`，导入失败会回退为入口函数名并在任务日志里给出导入错误 |
-| `deployment_name` | 是 | deployment 名称，最终标识为 `flow/deployment` |
-| `entrypoint` | 是 | 例如 `flow.py:hello` |
-| `work_pool` | 否 | 默认取 `agent.conf` 的 `work_pool` |
-| `work_dir` | 是 | 同步后的项目目录 |
-| `paused` | 否 | 创建后是否暂停 |
-| `tags` | 否 | 字符串数组 |
-| `parameters` | 否 | 默认参数 |
-| `schedules` | 否 | cron 字符串数组 |
-| `job_variables` | 否 | 追加到 `working_dir` 之外的 job 变量 |
+| 字段              | 必填 | 说明                                                                                                                                                         |
+| ----------------- | ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `flow_name`       | 否   | flow 名称，不存在会自动注册；留空时先用入口文件所在项目的 `.venv` 加载入口函数，读取 `@flow(name=...)`，导入失败会回退为入口函数名并在任务日志里给出导入错误 |
+| `deployment_name` | 是   | deployment 名称，最终标识为 `flow/deployment`                                                                                                                |
+| `entrypoint`      | 是   | 例如 `flow.py:hello`                                                                                                                                         |
+| `work_pool`       | 否   | 默认取 `agent.conf` 的 `work_pool`                                                                                                                           |
+| `work_dir`        | 是   | 同步后的项目目录                                                                                                                                             |
+| `paused`          | 否   | 创建后是否暂停                                                                                                                                               |
+| `tags`            | 否   | 字符串数组                                                                                                                                                   |
+| `parameters`      | 否   | 默认参数                                                                                                                                                     |
+| `schedules`       | 否   | cron 字符串数组                                                                                                                                              |
+| `job_variables`   | 否   | 追加到 `working_dir` 之外的 job 变量                                                                                                                         |
 
 > `flow_name` 留空时，部署会在项目 `.venv` 的子进程里 import 入口文件来读取 `@flow` 名称，文件顶层代码会被执行一次（与 `prefect deploy` 一致）。导入失败时先用 AST 静态解析出 decorator 名继续部署，并在任务日志里给出导入错误；静态解析也失败才回退为入口函数名。
 
@@ -307,12 +303,12 @@ Prefect 类：`prefect_info`、`ensure_work_pool`、`start_worker`、`stop_worke
 
 ### 制品接口
 
-| 方法 | 路径 | 说明 |
-| --- | --- | --- |
-| `POST` | `/api/artifacts/upload` | 上传 ZIP 制品（multipart） |
-| `GET` | `/api/artifacts` | 列出制品 |
-| `GET` | `/api/artifacts/{id}/download` | 下载 ZIP |
-| `DELETE` | `/api/artifacts/{id}` | 删除制品 |
+| 方法     | 路径                           | 说明                       |
+| -------- | ------------------------------ | -------------------------- |
+| `POST`   | `/api/artifacts/upload`        | 上传 ZIP 制品（multipart） |
+| `GET`    | `/api/artifacts`               | 列出制品                   |
+| `GET`    | `/api/artifacts/{id}/download` | 下载 ZIP                   |
+| `DELETE` | `/api/artifacts/{id}`          | 删除制品                   |
 
 ---
 
@@ -345,17 +341,17 @@ tools/
 
 `runtime\` 是用**当前的** Python + Prefect 生成的。想升级 Python / Prefect，或换台机器重新生成：
 
-```bat
-setup_env.bat runtime         :: ??????? .venv??? Prefect ??? runtime
-```
-
-??????? Python ?????? Prefect?????????
-
-```bat
-AutoConsole.bat info            :: ??????
-python tools\build_runtime.py --clean
-AutoConsole.bat info            :: ????
+````bat
+setup_env.bat runtime         :: ??????? .venv??? Prefect ??? runtime
 ```
+
+??????? Python ?????? Prefect?????????
+
+```bat
+AutoConsole.bat info            :: ??????
+python tools\build_runtime.py --clean
+AutoConsole.bat info            :: ????
+````
 
 脚本会做三件事：
 
@@ -365,10 +361,10 @@ AutoConsole.bat info            :: ????
 
 常用参数：
 
-| 参数 | 说明 |
-| --- | --- |
-| `--clean` | 先删掉整个 `runtime\` 再构建 |
-| `--dry-run` | 只打印依赖闭包，不复制 |
+| 参数                  | 说明                          |
+| --------------------- | ----------------------------- |
+| `--clean`             | 先删掉整个 `runtime\` 再构建  |
+| `--dry-run`           | 只打印依赖闭包，不复制        |
 | `--prefect-extras uv` | 额外打进 Prefect 的可选依赖组 |
 
 注入的 `sitecustomize.py` 会把本机用户级 site-packages 从 `sys.path` 里剔掉，避免目标电脑上碰巧装了同版本 Python 时发生包串味，保证内置环境行为一致。
@@ -377,21 +373,21 @@ AutoConsole.bat info            :: ????
 
 ## 9. 排错
 
-| 现象 | 排查 |
-| --- | --- |
-| 双击 bat 提示找不到 `runtime\python\python.exe` | 拷贝时漏了 `runtime\` 文件夹，必须整个目录一起拷 |
-| GUI 里看不到机器 | agent 的 `server` 是否可达；token 是否一致；两边防火墙 |
-| `prefect_info` 失败 | 该机器能否 import `prefect`、`prefect_api_url` 是否正确 |
+| 现象                                                       | 排查                                                                                                                                                                                                                                                                                                      |
+| ---------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 双击 bat 提示找不到 `runtime\python\python.exe`            | 拷贝时漏了 `runtime\` 文件夹，必须整个目录一起拷                                                                                                                                                                                                                                                          |
+| GUI 里看不到机器                                           | agent 的 `server` 是否可达；token 是否一致；两边防火墙                                                                                                                                                                                                                                                    |
+| `prefect_info` 失败                                        | 该机器能否 import `prefect`、`prefect_api_url` 是否正确                                                                                                                                                                                                                                                   |
 | Prefect 启动报 `Can't locate revision identified by '...'` | 数据库被更高版本的 Prefect 迁移过（例如用系统 Python 的 Prefect 对同一个库执行过 `prefect server start`），而 `runtime` 里的 Prefect 版本较旧。用与数据库同版本的 Prefect 启动服务，或升级 `runtime` 的 Prefect 后再跑 `tools/patch_prefect_runtime.py`；不要把不同版本的 Prefect server 指向同一个数据库 |
-| 部署成功但 flow 报找不到模块 | 确认 entrypoint 形如 `flow.py:flow_name`，且 `work_dir` 指向同步后的目录 |
-| flow 报 `ModuleNotFoundError`（脚本用了第三方库） | 项目里放 `requirements.txt` 并执行 `install_deps`（GUI 部署默认勾选），确认部署后 `job_variables.command` 指向 `.venv` |
-| worker 状态 `NotReady` | worker 正在注册或 Prefect API 不可达，看 agent 日志 |
-| 同步后文件对不上 | 确认没有命中排除规则；镜像模式会删除目标端多余文件 |
-| 日志里有 `coerced ... to str` | 内部序列化告警，已在 Prefect 3.8.x 上清零；若再次出现请附上具体任务 |
-| 屏幕监看一直黑屏 | agent 是否跑在登录会话（不是 Windows 服务）；机器是否锁屏 / 显示器休眠 |
-| RDP 最小化后画面中断 | 正常现象：显示表面被暂停，1.5 秒重试一次，恢复窗口后自动续流；长期离开用 `tscon <会话ID> /dest:console` 或把 RDP 窗口放到第二个虚拟桌面 |
-| 监看提示缺少 mss / pillow | 该机器的 `runtime\` 是旧版本，用新版整个文件夹覆盖，或 `pip install mss pillow` |
-| 控制台中文乱码 | bat 已内置 UTF-8；若仍乱码，先执行 `chcp 65001` |
+| 部署成功但 flow 报找不到模块                               | 确认 entrypoint 形如 `flow.py:flow_name`，且 `work_dir` 指向同步后的目录                                                                                                                                                                                                                                  |
+| flow 报 `ModuleNotFoundError`（脚本用了第三方库）          | 项目里放 `requirements.txt` 并执行 `install_deps`（GUI 部署默认勾选），确认部署后 `job_variables.command` 指向 `.venv`                                                                                                                                                                                    |
+| worker 状态 `NotReady`                                     | worker 正在注册或 Prefect API 不可达，看 agent 日志                                                                                                                                                                                                                                                       |
+| 同步后文件对不上                                           | 确认没有命中排除规则；镜像模式会删除目标端多余文件                                                                                                                                                                                                                                                        |
+| 日志里有 `coerced ... to str`                              | 内部序列化告警，已在 Prefect 3.8.x 上清零；若再次出现请附上具体任务                                                                                                                                                                                                                                       |
+| 屏幕监看一直黑屏                                           | agent 是否跑在登录会话（不是 Windows 服务）；机器是否锁屏 / 显示器休眠                                                                                                                                                                                                                                    |
+| RDP 最小化后画面中断                                       | 正常现象：显示表面被暂停，1.5 秒重试一次，恢复窗口后自动续流；长期离开用 `tscon <会话ID> /dest:console` 或把 RDP 窗口放到第二个虚拟桌面                                                                                                                                                                   |
+| 监看提示缺少 mss / pillow                                  | 该机器的 `runtime\` 是旧版本，用新版整个文件夹覆盖，或 `pip install mss pillow`                                                                                                                                                                                                                           |
+| 控制台中文乱码                                             | bat 已内置 UTF-8；若仍乱码，先执行 `chcp 65001`                                                                                                                                                                                                                                                           |
 
 调试：
 
