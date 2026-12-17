@@ -1,4 +1,4 @@
-# AutoConsole
+﻿# AutoConsole
 
 AutoConsole 是一个图形化控制台，用来把「部署 flow / 启动 Prefect worker / 下发代码」三件事从一排命令压缩成一次点击。
 
@@ -67,6 +67,19 @@ AutoConsole.bat serve
 pip install -e .
 ```
 
+### 没有 `runtime\` 时一键准备环境
+
+如果拿到的代码里没有 `runtime\`（或 `AutoConsole.bat` 提示找不到 `runtime\python\python.exe`），可以用项目自带的脚本一键准备 Python + Prefect 环境（需要本机已安装 Python 3.10+）：
+
+```bat
+setup_env.bat            :: 创建 .venv 并安装 Prefect + 项目依赖
+setup_env.bat runtime    :: 在上面基础上继续打包 runtime\python（推荐，打包后可直接双击 AutoConsole.bat）
+```
+
+- 默认模式会在项目根目录创建 `.venv`，并安装 `prefect` 和项目依赖（使用清华 PyPI 镜像）。
+- `runtime` 模式会调用 `tools\build_runtime.py --clean` 生成 `runtime\python`，生成后即可按上面的方式双击 `AutoConsole.bat` 启动。
+- 如果本机没有 Python，请先安装 Python 3.10+（建议 3.12/3.14），并勾选 “Add python.exe to PATH”。
+
 ---
 
 ## 2. 控制端和 Worker 端怎么配合
@@ -125,6 +138,7 @@ Agent 启动后，GUI 的机器列表里就会出现这台机器。agent 会自�
 ```
 AutoConsole\
   AutoConsole.bat        一键启动（菜单）
+  setup_env.bat          一键准备 Python + Prefect 环境 / 打包 runtime
   start_agent.bat        Worker 端一键启动（无菜单）
   agent.conf             Worker 端连接配置
   runtime\               内置 Python 3.14 + Prefect 3.8（约 160 MB）
@@ -331,10 +345,16 @@ tools/
 
 `runtime\` 是用**当前的** Python + Prefect 生成的。想升级 Python / Prefect，或换台机器重新生成：
 
-```bat
-AutoConsole.bat info            :: 先看当前版本
-python tools\build_runtime.py --clean
-AutoConsole.bat info            :: 确认新版本
+```bat
+setup_env.bat runtime         :: ??????? .venv??? Prefect ??? runtime
+```
+
+??????? Python ?????? Prefect?????????
+
+```bat
+AutoConsole.bat info            :: ??????
+python tools\build_runtime.py --clean
+AutoConsole.bat info            :: ????
 ```
 
 脚本会做三件事：
